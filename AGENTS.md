@@ -1,0 +1,42 @@
+# AGENTS.md
+
+## Guidance
+
+- Read `wiki/index.md` before changing project direction, architecture, or code.
+- Treat `wiki/**` as this repo's durable project intelligence and guidance.
+- Keep the wiki current when decisions change.
+- Do not copy the old `D:\rust\nuubot\wiki` into this repo.
+- Use `D:\rust\nuubot\wiki\AGENTS.md` to understand what the old wiki was
+  meant to contain: project intent, design decisions, object boundaries, runtime
+  flows, coding rules, templates, testing notes, notebooks, logging, and repo
+  maps.
+- Read the relevant old wiki page when background is needed, then write only the
+  confirmed `nuubot2` decision into this repo's wiki.
+- Use old repos as references only:
+  - `D:\rust\nuubot\wiki` for prior intent.
+  - `D:\rust\nuutrader6` for lessons from the bloated implementation.
+  - `D:\rust\nuutrader2-web` for frontend reference.
+  - `nuubot-webgui` for newer frontend reference.
+  - `D:\rust\nautilus` for incomplete Nautilus proof/recovery notes.
+  - `D:\rust\nuutrader9` for the later incomplete Nautilus proof workspace.
+- The incomplete Nautilus projects are fallback/reference material only. Pull
+  useful setup, metadata, account, CLI, schema, template, or proof ideas from
+  them when stuck so research does not restart from scratch.
+- During requirements intake, answer direct questions and ask clarifying questions. Do not solution or implement until the user says the requirements context is complete.
+
+## Market Data
+
+- Canonical data root is `C:\workspace\data`.
+- Do not use `D:\rust\nuubot\workspace\data` or `D:\workspace\data` for new
+  data work unless explicitly asked.
+- Keep Binance ZIPs as the raw source archive under
+  `C:\workspace\data\binance\raw\spot\monthly\klines\<SYMBOL>\<tf>\`.
+- Keep queryable files under `C:\workspace\data\parquet\<SYMBOL>\<tf>\`.
+- Do not extract and keep Binance CSVs. Convert ZIPs directly to Parquet.
+- Use `scripts\Download-Binance1sKlines.ps1` for historical Binance spot `1s`
+  kline downloads and checksum verification.
+- Use `scripts\Convert-BinanceKlinesToParquet.ps1` for ZIP-to-Parquet
+  conversion. It normalizes mixed Binance millisecond/microsecond timestamps to
+  `open_time_us` and `close_time_us`.
+- Read `wiki/market_data.md` before changing data layout, downloader behavior,
+  conversion behavior, symbols, or timeframes.
