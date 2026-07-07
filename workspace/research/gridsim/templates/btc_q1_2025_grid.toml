@@ -5,7 +5,9 @@ start = "2025-01-01"
 end = "2025-03-31"
 
 [signaler]
-signal_kind = "manual"
+signal_kind = "emacross"
+fast = 9
+slow = 21
 
 [risk]
 risk_kind = "research"

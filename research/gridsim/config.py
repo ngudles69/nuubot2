@@ -32,6 +32,8 @@ class Event:
     ask: float = 0.0
     side: str = ""
     signal_id: str = ""
+    crossover_bar_ts: int = 0
+    signal_bar_ts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,11 +48,19 @@ class GridConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SignalerConfig:
+    signal_kind: str = "manual"
+    fast: int = 9
+    slow: int = 21
+
+
+@dataclass(frozen=True, slots=True)
 class BotConfig:
     name: str
     symbol: str
     start: str
     end: str
+    signaler: SignalerConfig
     account: Account
     grid: GridConfig
     events: tuple[Event, ...]
@@ -73,6 +83,7 @@ def resolve_template(path: str | Path, template_dir: Path = TEMPLATE_DIR) -> Pat
 def load_bot_config(path: Path) -> BotConfig:
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     general = require_section(raw, "general")
+    signaler = parse_signaler(raw.get("signaler"))
     account = require_section(raw, "account")
     grid = require_section(raw, "grid")
     events = raw.get("events")
@@ -93,7 +104,7 @@ def load_bot_config(path: Path) -> BotConfig:
     elif data_config is not None:
         from .data import load_events
 
-        loaded_events = load_events(symbol, require_text(general, "start"), require_text(general, "end"), grid_config.side, data_config)
+        loaded_events = load_events(symbol, require_text(general, "start"), require_text(general, "end"), grid_config.side, data_config, signaler.signal_kind == "manual")
     else:
         raise RuntimeError("at least one [[events]] row or a [data] section is required")
     name = str(general.get("name") or f"{symbol.lower()} {require_text(grid, 'side')} grid")
@@ -102,6 +113,7 @@ def load_bot_config(path: Path) -> BotConfig:
         symbol=symbol,
         start=require_text(general, "start"),
         end=require_text(general, "end"),
+        signaler=signaler,
         account=Account(
             name=str(account.get("name") or "sim"),
             starting_equity=require_number(account, "starting_equity"),
@@ -118,6 +130,21 @@ def load_bot_config(path: Path) -> BotConfig:
     return bot
 
 
+def parse_signaler(row: Any) -> SignalerConfig:
+    if row is None:
+        return SignalerConfig()
+    if not isinstance(row, dict):
+        raise RuntimeError("[signaler] must be a table")
+    kind = str(row.get("signal_kind") or "manual")
+    fast = int(row.get("fast") or 9)
+    slow = int(row.get("slow") or 21)
+    if kind not in {"manual", "emacross"}:
+        raise RuntimeError(f"unsupported signaler: {kind}")
+    if fast <= 0 or slow <= 0 or fast >= slow:
+        raise RuntimeError("emacross requires 0 < fast < slow")
+    return SignalerConfig(kind, fast, slow)
+
+
 def parse_event(row: Any, index: int) -> Event:
     if not isinstance(row, dict):
         raise RuntimeError("[[events]] rows must be tables")
@@ -126,7 +153,16 @@ def parse_event(row: Any, index: int) -> Event:
     if kind == "quote":
         return Event(kind, ts, bid=require_number(row, "bid"), ask=require_number(row, "ask"))
     if kind == "signal":
-        return Event(kind, ts, side=require_text(row, "side"), signal_id=str(row.get("signal_id") or f"sig:{index}"))
+        return Event(
+            kind,
+            ts,
+            bid=float(row.get("bid") or 0.0),
+            ask=float(row.get("ask") or 0.0),
+            side=require_text(row, "side"),
+            signal_id=str(row.get("signal_id") or f"sig:{index}"),
+            crossover_bar_ts=int(row.get("crossover_bar_ts") or 0),
+            signal_bar_ts=int(row.get("signal_bar_ts") or ts),
+        )
     raise RuntimeError(f"unsupported event kind: {kind}")
 
 

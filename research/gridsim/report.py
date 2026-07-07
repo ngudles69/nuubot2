@@ -39,7 +39,8 @@ def write_result(run_dir: Path, template_path: Path, output: RunOutput, command:
         "timing_seconds": round(timing_seconds, 6),
         "chart_display": chart_display(output),
         "chart": chart_payload(output),
-        "events": output.events,
+        "signals": [signal_row(event) for event in output.signals],
+        "events": executor_event_rows(output),
     }
     (run_dir / json_file).write_text(json.dumps(payload, indent=2), encoding="utf-8")
     html = report_html(output, payload)
@@ -52,6 +53,19 @@ def stats_row(output: RunOutput) -> dict[str, object]:
     return stats_from_rows("combined", positions, orders, fills, botrun_rows(output), output.config.account.starting_equity)
 
 
+def signal_row(event: object) -> dict[str, object]:
+    return {
+        "kind": getattr(event, "kind", ""),
+        "ts": int(getattr(event, "ts", 0)),
+        "side": getattr(event, "side", ""),
+        "signal_id": getattr(event, "signal_id", ""),
+        "bid": float(getattr(event, "bid", 0.0)),
+        "ask": float(getattr(event, "ask", 0.0)),
+        "crossover_bar_ts": int(getattr(event, "crossover_bar_ts", 0)),
+        "signal_bar_ts": int(getattr(event, "signal_bar_ts", 0)),
+    }
+
+
 def executor_payload(output: RunOutput) -> list[dict[str, object]]:
     return [
         {
@@ -62,6 +76,13 @@ def executor_payload(output: RunOutput) -> list[dict[str, object]]:
         }
         for executor in output.executors()
     ]
+
+
+def executor_event_rows(output: RunOutput) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for executor in output.executors():
+        rows.extend({"executor": executor.name, "executor_title": executor.title, **dict(row)} for row in executor.events)
+    return rows
 
 
 def executor_stats(output: RunOutput, executor: GridRuntime) -> dict[str, object]:

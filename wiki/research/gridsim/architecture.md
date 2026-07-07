@@ -71,7 +71,8 @@ research/gridsim/
   chart.py       # chart baseline payload and chart_display assembly
   chart_items.py # primitive display item helpers shared by components
   signalers/
-    manual.py    # manual signal marker display
+    manual.py    # signal marker display
+    emacross.py  # closed-bar EMA-cross signal generation
   executors/
     grid.py      # grid boxes, level lines, executor markers, fill markers
 ```
@@ -235,6 +236,8 @@ Current first persistence:
 - `bot_<id>.json` also stores `botruns` plus per-executor stats. A botrun is
   one executor lifecycle from `executor_start` to `executor_stop`; headline
   win/loss/PnL stats use botruns, while positions remain drill-down detail.
+- `bot_<id>.json` stores `signals[]` plus all executor lifecycle `events[]`
+  with `signal_id`, `signal_ts`, `crossover_bar_ts`, and `signal_bar_ts`.
 - `bot_<id>.db` copied into the bot folder for DB inspection.
 - `workspace/research/gridsim/gridsim.db` stores live `bot`, `ledgers`, `orders`, `fills`,
   and `positions` tables.
@@ -298,6 +301,17 @@ First signaler can be manual:
 - start at configured time;
 - use configured anchor;
 - run until configured end or boundary exit.
+
+Current EMA-cross signaler:
+
+- aggregates execution quotes into 1h closed bars;
+- calculates EMA fast/slow on closed bars only;
+- treats the crossed closed bar as `crossover_bar`;
+- emits the signal at the next bar open, stored as `signal_bar_ts`;
+- requires executor entry on a quote timestamp strictly greater than
+  `signal_ts`;
+- consumes each `signal_id` once to start the paired Executor 1 and Executor 2
+  lifecycle.
 
 Later signalers:
 
@@ -378,7 +392,10 @@ Use the `nuubot2` chart model:
 - components emit primitive display items;
 - frontend renders `line`, `marker`, and `box`.
 - signaler display items and executor display items are built in their owning modules and then combined into a bot's `chart_display`.
-- current owners are `research/gridsim/signalers/manual.py` and `research/gridsim/executors/grid.py`; `research/gridsim/chart.py` only assembles the baseline chart payload.
+- current owners are `research/gridsim/signalers/manual.py`,
+  `research/gridsim/signalers/emacross.py`, and
+  `research/gridsim/executors/grid.py`; `research/gridsim/chart.py` only
+  assembles the baseline chart payload.
 - report HTML is a renderer only. It must not know grid, hedge, or signaler internals beyond primitive item shapes.
 - Apache ECharts is the first renderer. It draws candles, boxes, level lines, fill markers, crosshair, and linked zoom.
 - chart colors and primitive style defaults come from
@@ -472,11 +489,11 @@ run's single `bot_<id>.html` file.
 Current larger-window proof:
 
 ```powershell
-./gridsim.sh -f btc_q1_2025_grid.toml
-./gridsim.sh run 5
+./gridsim.sh run 8
 ```
 
 This writes `workspace/research/gridsim/bot_8/` with 1m quote replay and hourly report candles.
+The current `bot_8/config.toml` uses the 9/21 EMA-cross signaler.
 
 ## CLI Shape
 

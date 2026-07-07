@@ -17,13 +17,16 @@ class DataConfig:
     timeframe: str
 
 
-def load_events(symbol: str, start: str, end: str, side: str, data: DataConfig) -> tuple[Event, ...]:
+def load_events(symbol: str, start: str, end: str, side: str, data: DataConfig, manual_signal: bool = True) -> tuple[Event, ...]:
     if data.source != "nautilus_quotes":
         raise RuntimeError(f"unsupported data source: {data.source}")
     quotes = load_nautilus_quotes(symbol, start, end, data)
     if not quotes:
         raise RuntimeError(f"no quotes loaded for {symbol} {start} -> {end}")
-    return (Event("signal", quotes[0].ts - 1, side=side, signal_id=f"{symbol}:{start}:{side}"), *quotes)
+    if manual_signal:
+        signal_ts = quotes[0].ts - 1
+        return (Event("signal", signal_ts, side=side, signal_id=f"{symbol}:{start}:{side}", signal_bar_ts=signal_ts), *quotes)
+    return quotes
 
 
 def load_nautilus_quotes(symbol: str, start: str, end: str, data: DataConfig) -> tuple[Event, ...]:

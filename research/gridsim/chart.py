@@ -16,8 +16,8 @@ def chart_payload(output: RunOutput) -> dict[str, Any]:
     quote_ts = [row["ts"] for row in rows]
     executors = output.executors()
     bot_displays = {
-        executor.name: executor_display(output, executor, quote_ts, include_signaler=index == 0)
-        for index, executor in enumerate(executors)
+        executor.name: executor_display(output, executor, quote_ts)
+        for executor in executors
     }
     display = [item for items in bot_displays.values() for item in items]
     return {
@@ -41,11 +41,10 @@ def chart_payload(output: RunOutput) -> dict[str, Any]:
     }
 
 
-def executor_display(output: RunOutput, executor: Any, quote_ts: list[int], include_signaler: bool) -> list[dict[str, object]]:
-    view = RunOutput(output.config, executor.plan, executor.ledger, executor.events)
+def executor_display(output: RunOutput, executor: Any, quote_ts: list[int]) -> list[dict[str, object]]:
+    view = RunOutput(output.config, executor.plan, executor.ledger, executor.events, signals=output.signals)
     items: list[dict[str, object]] = []
-    if include_signaler:
-        items.extend(manual_signaler_chart_display(output.config, executor.plan, quote_ts))
+    items.extend(manual_signaler_chart_display(output.config, executor.plan, quote_ts, output.signals))
     items.extend(grid_chart_display(view, quote_ts))
     return items
 
@@ -159,6 +158,6 @@ def chart_settings() -> dict[str, Any]:
 def chart_display(output: RunOutput) -> list[dict[str, object]]:
     quote_ts = [row["ts"] for row in quote_rows(output)]
     return [
-        *manual_signaler_chart_display(output.config, output.plan, quote_ts),
+        *manual_signaler_chart_display(output.config, output.plan, quote_ts, output.signals),
         *grid_chart_display(output, quote_ts),
     ]

@@ -7,6 +7,7 @@ from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig, GridPla
 from .config import BotConfig, Event
 from .ledger import Ledger
 from .order import Order
+from .signalers.emacross import ema_cross_signals
 
 
 @dataclass(slots=True)
@@ -28,6 +29,7 @@ class RunOutput:
     second_plan: GridPlan | None = None
     second_ledger: Ledger | None = None
     second_events: list[dict[str, object]] = field(default_factory=list)
+    signals: list[Event] = field(default_factory=list)
 
     def executors(self) -> list[GridRuntime]:
         rows = [GridRuntime("gridbot", "Executor 1", self.plan, self.ledger, self.events)]
@@ -47,11 +49,17 @@ class ManualGridRunner:
         self.plan = self.primary.plan
         self.events = self.primary.events
         self.pending_signal: Event | None = None
+        self.signals: list[Event] = []
+        self.generated_signals = (
+            list(ema_cross_signals(config.events, config.signaler.fast, config.signaler.slow))
+            if config.signaler.signal_kind == "emacross"
+            else []
+        )
         self.used_signals: set[str] = set()
         self.last_exit_ts = -1
 
-    def build_runtime(self, name: str, title: str, side: str) -> GridRuntime:
-        plan = GridExecutor(
+    def build_plan(self, side: str) -> GridPlan:
+        return GridExecutor(
             GridExecutorConfig(
                 investment=self.config.grid.investment,
                 upper_pct=self.config.grid.upper_pct,
@@ -60,16 +68,26 @@ class ManualGridRunner:
                 reserve_pct=self.config.grid.reserve_pct,
             )
         ).start_plan(side, self.config.grid.entry_price)
-        return GridRuntime(name, title, plan, Ledger(self.config.account))
+
+    def build_runtime(self, name: str, title: str, side: str) -> GridRuntime:
+        return GridRuntime(name, title, self.build_plan(side), Ledger(self.config.account))
+
+    def set_executor_sides(self, side: str) -> None:
+        self.primary.plan = self.build_plan(side)
+        self.secondary.plan = self.build_plan(opposite_side(side))
+        self.plan = self.primary.plan
 
     def run(self) -> RunOutput:
-        for event in sorted(self.config.events, key=lambda item: item.ts):
+        events = sorted((*self.config.events, *self.generated_signals), key=event_sort_key)
+        for event in events:
             if event.kind == "signal":
-                self.pending_signal = event
+                self.signals.append(event)
+                if not any(executor.active for executor in self.executors) and event.ts > self.last_exit_ts:
+                    self.pending_signal = event
             elif event.kind == "quote":
                 self.on_quote(event)
         if any(executor.active for executor in self.executors):
-            last_quote = next((event for event in reversed(sorted(self.config.events, key=lambda item: item.ts)) if event.kind == "quote"), None)
+            last_quote = next((event for event in reversed(events) if event.kind == "quote"), None)
             if last_quote is not None:
                 self.exit_all(last_quote.ts, last_quote, "run_end")
         return RunOutput(
@@ -80,6 +98,7 @@ class ManualGridRunner:
             self.secondary.plan,
             self.secondary.ledger,
             self.secondary.events,
+            self.signals,
         )
 
     def on_quote(self, quote: Event) -> None:
@@ -94,22 +113,38 @@ class ManualGridRunner:
         if self.pending_signal is None or any(executor.active for executor in self.executors):
             return
         signal = self.pending_signal
-        if signal.signal_id in self.used_signals or signal.ts >= quote.ts or signal.ts <= self.last_exit_ts:
+        signal_id = signal.signal_id or f"{signal.ts}:{signal.side}"
+        if signal_id in self.used_signals or signal.ts >= quote.ts or signal.ts <= self.last_exit_ts:
             self.pending_signal = None
             return
-        if signal.side == self.plan.side:
-            self.start_all(quote.ts, quote)
-            self.used_signals.add(signal.signal_id)
+        if signal.side in {"long", "short"}:
+            self.set_executor_sides(signal.side)
+            self.start_all(quote.ts, quote, signal, signal_id)
+            self.used_signals.add(signal_id)
         self.pending_signal = None
 
-    def start_all(self, ts: int, quote: Event) -> None:
+    def start_all(self, ts: int, quote: Event, signal: Event, signal_id: str) -> None:
         for executor in self.executors:
-            self.start_grid(executor, ts, quote.ask if executor.plan.side == "long" else quote.bid)
+            self.start_grid(executor, ts, quote.ask if executor.plan.side == "long" else quote.bid, signal, signal_id)
 
-    def start_grid(self, executor: GridRuntime, ts: int, entry_price: float) -> None:
+    def start_grid(self, executor: GridRuntime, ts: int, entry_price: float, signal: Event, signal_id: str) -> None:
         executor.active = True
         plan = executor.plan
-        executor.events.append({"kind": "executor_start", "ts": ts, "side": plan.side, "entry": entry_price, "lower": plan.lower, "upper": plan.upper, "levels": list(plan.levels)})
+        executor.events.append(
+            {
+                "kind": "executor_start",
+                "ts": ts,
+                "side": plan.side,
+                "entry": entry_price,
+                "lower": plan.lower,
+                "upper": plan.upper,
+                "levels": list(plan.levels),
+                "signal_id": signal_id,
+                "signal_ts": signal.ts,
+                "crossover_bar_ts": signal.crossover_bar_ts,
+                "signal_bar_ts": signal.signal_bar_ts or signal.ts,
+            }
+        )
         seeded: list[Order] = []
         if plan.side == "long":
             for level in range(max(plan.current_level, 1), len(plan.levels) - 1):
@@ -190,3 +225,7 @@ class ManualGridRunner:
 
 def opposite_side(side: str) -> str:
     return "short" if side == "long" else "long"
+
+
+def event_sort_key(event: Event) -> tuple[int, int]:
+    return event.ts, 1 if event.kind == "signal" else 0

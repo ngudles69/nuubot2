@@ -14,7 +14,7 @@ from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig
 from research.gridsim.account import Account
 from research.gridsim.botmanager import BotManager
 from research.gridsim.chart import aggregate_rows, chart_display, chart_payload, quote_rows
-from research.gridsim.config import load_bot_config
+from research.gridsim.config import BotConfig, Event, GridConfig, SignalerConfig, load_bot_config
 from research.gridsim.executors.grid import chart_display as grid_chart_display
 from research.gridsim.runner import ManualGridRunner
 from research.gridsim.signalers.manual import chart_display as manual_signaler_chart_display
@@ -55,12 +55,51 @@ class GridSimTests(unittest.TestCase):
         config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         output = ManualGridRunner(config).run()
         quote_ts = [row["ts"] for row in quote_rows(output)]
-        signaler_items = manual_signaler_chart_display(output.config, output.plan, quote_ts)
+        signaler_items = manual_signaler_chart_display(output.config, output.plan, quote_ts, output.signals)
         executor_items = grid_chart_display(output, quote_ts)
         self.assertEqual(chart_display(output), [*signaler_items, *executor_items])
         self.assertTrue(any(item["kind"] == "marker" for item in signaler_items))
         self.assertTrue(any(item["kind"] == "box" for item in executor_items))
         self.assertTrue(any(item["kind"] == "line" for item in executor_items))
+
+    def test_emacross_signal_uses_next_bar_and_later_quote(self) -> None:
+        hour = 3_600_000
+        events = tuple(
+            Event("quote", ts, bid=price, ask=price)
+            for ts, price in (
+                (0, 10.0),
+                (hour, 9.0),
+                (2 * hour, 12.0),
+                (3 * hour, 12.0),
+                (3 * hour + 1000, 12.0),
+                (3 * hour + 2000, 12.0),
+            )
+        )
+        config = BotConfig(
+            name="emacross smoke",
+            symbol="BTCUSDT",
+            start="smoke",
+            end="smoke",
+            signaler=SignalerConfig("emacross", fast=1, slow=2),
+            account=Account("research", 10000, 0.05, 0.05, 0.03, 1),
+            grid=GridConfig("long", 12, 1000, 5, 5, 5, 5),
+            events=events,
+            raw={
+                "signaler": {"signal_kind": "emacross"},
+                "risk": {"risk_kind": "research"},
+                "executor": {"executor_kind": "grid"},
+            },
+        )
+        output = ManualGridRunner(config).run()
+        starts = [next(row for row in executor.events if row["kind"] == "executor_start") for executor in output.executors()]
+
+        self.assertEqual(output.signals[0].ts, 3 * hour)
+        self.assertEqual(output.signals[0].crossover_bar_ts, 2 * hour)
+        self.assertEqual(output.signals[0].signal_bar_ts, 3 * hour)
+        self.assertEqual([row["ts"] for row in starts], [3 * hour + 1000, 3 * hour + 1000])
+        self.assertEqual([row["side"] for row in starts], ["long", "short"])
+        self.assertEqual(starts[0]["signal_id"], output.signals[0].signal_id)
+        self.assertGreater(starts[0]["ts"], starts[0]["signal_ts"])
 
     def test_botmanager_create_and_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,9 +137,11 @@ class GridSimTests(unittest.TestCase):
             self.assertEqual(len(payload["chart"]["bots"]["gridbot"]["equity"]), len(payload["chart"]["ohlcv"]))
             self.assertEqual(len(payload["chart"]["bots"]["bot2"]["equity"]), len(payload["chart"]["ohlcv"]))
             self.assertGreater(len(payload["chart"]["bots"]["bot2"]["chart_display"]), 0)
+            self.assertIn("Long Signal", {item["name"] for item in payload["chart"]["bots"]["bot2"]["chart_display"]})
             self.assertGreater(len(payload["chart"]["bots"]["bot2"]["fills"]), 0)
             self.assertLess(payload["chart"]["price_axis"]["min"], payload["chart"]["price_axis"]["max"])
             self.assertGreater(len(payload["chart"]["bots"]["gridbot"]["chart_display"]), 0)
+            self.assertIn("Long Signal", {item["name"] for item in payload["chart"]["bots"]["gridbot"]["chart_display"]})
             report = report_path.read_text(encoding="utf-8")
             self.assertIn("echarts.min.js", report)
             self.assertIn('font: 300 13px "Segoe UI", Arial, sans-serif', report)

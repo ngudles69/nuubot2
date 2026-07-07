@@ -243,6 +243,22 @@ Chart display should follow the `nuubot2` concept:
   grid position row. Each `executor_start` to `executor_stop` lifecycle is one
   botrun.
 
+## Signaler Timing Requirements
+
+Closed-bar signalers must avoid lookahead:
+
+- `crossover_bar` is the closed bar where the signal condition happened.
+- `signal_bar` is the next bar after the crossover bar.
+- Signal emission belongs to the signal bar open, after the crossover bar is
+  confirmed closed.
+- Executor entry may only occur on a later executable quote/tick where
+  `entry_ts > signal_ts`.
+- One `signal_id` may start only one paired executor lifecycle.
+
+For example, if a 1h EMA crossover happens during the `01:00` bar, the earliest
+signal is on the `02:00` signal bar, and the earliest entry is the first
+execution quote after that signal timestamp.
+
 ## Analyzer And Optimizer Requirements
 
 The analyzer/optimizer must support two modes:
