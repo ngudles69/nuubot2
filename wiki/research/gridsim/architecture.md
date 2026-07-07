@@ -232,6 +232,9 @@ Current first persistence:
 
 - `config.toml` as the active editable config copied from the seed template.
 - `bot_<id>.json` for config, stats, timings, chart payload, and summary rows.
+- `bot_<id>.json` also stores `botruns` plus per-executor stats. A botrun is
+  one executor lifecycle from `executor_start` to `executor_stop`; headline
+  win/loss/PnL stats use botruns, while positions remain drill-down detail.
 - `bot_<id>.db` copied into the bot folder for DB inspection.
 - `workspace/research/gridsim/gridsim.db` stores live `bot`, `ledgers`, `orders`, `fills`,
   and `positions` tables.
@@ -282,6 +285,11 @@ Later slice. Owns coordinating multiple executors in one run:
 - leg-level and combined metrics.
 
 The combo executor should not hide child leg results. Every leg needs separate PnL, exposure, fees, and liquidation state.
+
+Current GridSim proof keeps the config simple: the template defines Executor 1.
+The simulator creates Executor 2 as the opposite-side grid on the same trigger
+and stops both on the same boundary/run-end event. This exists to prove long
+and short execution paths before broader research parameter tuning.
 
 ## Signaler And Regime
 

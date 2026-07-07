@@ -8,7 +8,8 @@ import shutil
 from statistics import mean, pstdev
 
 from .chart import chart_display, chart_payload
-from .runner import RunOutput
+from .chart_items import chart_time
+from .runner import GridRuntime, RunOutput
 
 
 def write_result(run_dir: Path, template_path: Path, output: RunOutput, command: list[str], timing_seconds: float) -> dict[str, object]:
@@ -33,6 +34,8 @@ def write_result(run_dir: Path, template_path: Path, output: RunOutput, command:
         "db_file": db_file,
         "config": output.config.raw,
         "stats": stats,
+        "botruns": botrun_rows(output),
+        "executors": executor_payload(output),
         "timing_seconds": round(timing_seconds, 6),
         "chart_display": chart_display(output),
         "chart": chart_payload(output),
@@ -45,25 +48,115 @@ def write_result(run_dir: Path, template_path: Path, output: RunOutput, command:
 
 
 def stats_row(output: RunOutput) -> dict[str, object]:
-    positions = [position for executor in output.executors() for position in executor.ledger.positions.values()]
+    positions, orders, fills = output_rows(output)
+    return stats_from_rows("combined", positions, orders, fills, botrun_rows(output), output.config.account.starting_equity)
+
+
+def executor_payload(output: RunOutput) -> list[dict[str, object]]:
+    return [
+        {
+            "name": executor.name,
+            "title": executor.title,
+            "stats": executor_stats(output, executor),
+            "botruns": lifecycle_botruns(executor),
+        }
+        for executor in output.executors()
+    ]
+
+
+def executor_stats(output: RunOutput, executor: GridRuntime) -> dict[str, object]:
+    positions, orders, fills = executor_rows(executor)
+    return stats_from_rows(executor.title, positions, orders, fills, lifecycle_botruns(executor), output.config.account.starting_equity)
+
+
+def output_rows(output: RunOutput) -> tuple[list[object], list[object], list[object]]:
+    positions: list[object] = []
+    orders: list[object] = []
+    fills: list[object] = []
+    for executor in output.executors():
+        executor_positions, executor_orders, executor_fills = executor_rows(executor)
+        positions.extend(executor_positions)
+        orders.extend(executor_orders)
+        fills.extend(executor_fills)
+    return positions, orders, fills
+
+
+def executor_rows(executor: GridRuntime) -> tuple[list[object], list[object], list[object]]:
+    positions = sorted(executor.ledger.positions.values(), key=lambda item: (item.closed_at or item.opened_at or 0, item.position_id))
+    return positions, list(executor.ledger.orders), list(executor.ledger.fills)
+
+
+def botrun_rows(output: RunOutput) -> list[dict[str, object]]:
+    return [row for executor in output.executors() for row in lifecycle_botruns(executor)]
+
+
+def lifecycle_botruns(executor: GridRuntime) -> list[dict[str, object]]:
+    positions, orders, fills = executor_rows(executor)
+    starts = [row for row in sorted(executor.events, key=lambda row: int(row.get("ts") or 0)) if row.get("kind") == "executor_start"]
+    stops = [row for row in sorted(executor.events, key=lambda row: int(row.get("ts") or 0)) if row.get("kind") == "executor_stop"]
+    rows: list[dict[str, object]] = []
+    stop_index = 0
+    for index, start in enumerate(starts, start=1):
+        start_ts = int(start.get("ts") or 0)
+        while stop_index < len(stops) and int(stops[stop_index].get("ts") or 0) < start_ts:
+            stop_index += 1
+        stop = stops[stop_index] if stop_index < len(stops) else None
+        if stop:
+            stop_index += 1
+        stop_ts = int(stop.get("ts") or 0) if stop else max((fill.ts for fill in fills), default=start_ts)
+        run_positions = [position for position in positions if start_ts <= int(position.opened_at or 0) <= stop_ts]
+        run_fills = [fill for fill in fills if start_ts <= int(fill.ts) <= stop_ts]
+        position_ids = {position.position_id for position in run_positions}
+        fill_order_ids = {fill.order_id for fill in run_fills}
+        run_orders = [order for order in orders if order.position_id in position_ids or order.order_id in fill_order_ids]
+        pnl = sum(position.realized_pnl for position in run_positions if position.status == "closed")
+        fees = sum(fill.fee for fill in run_fills)
+        rows.append(
+            {
+                "executor": executor.title,
+                "bot": executor.name,
+                "botrun_id": f"{executor.name}-botrun-{index}",
+                "side": str(start.get("side") or ""),
+                "reason": str((stop or {}).get("reason") or ""),
+                "ts_start": start_ts,
+                "ts_stop": stop_ts,
+                "pnl": round(pnl, 8),
+                "fees": round(fees, 8),
+                "positions": len(run_positions),
+                "orders": len(run_orders),
+                "fills": len(run_fills),
+            }
+        )
+    return rows
+
+
+def stats_from_rows(bot: str, positions: list[object], orders: list[object], fills: list[object], botruns: list[dict[str, object]], starting_equity: float) -> dict[str, object]:
     closed = [position for position in positions if position.status == "closed"]
-    wins = [position for position in closed if position.realized_pnl > 0]
-    losses = [position for position in closed if position.realized_pnl < 0]
-    orders = [order for executor in output.executors() for order in executor.ledger.orders]
-    fills = [fill for executor in output.executors() for fill in executor.ledger.fills]
-    net = sum(executor.ledger.realized_pnl() for executor in output.executors())
+    pnls = [float(row["pnl"]) for row in botruns]
+    wins = [value for value in pnls if value > 0]
+    losses = [value for value in pnls if value < 0]
+    flats = [value for value in pnls if value == 0]
+    net = sum(pnls)
     fees = sum(fill.fee for fill in fills)
     return {
-        "bot": "combined",
+        "bot": bot,
+        "botruns": len(botruns),
         "positions": len(positions),
         "closed_positions": len(closed),
         "orders": len(orders),
         "fills": len(fills),
+        "canceled_orders": len([order for order in orders if order.status == "canceled"]),
         "wins": len(wins),
         "losses": len(losses),
+        "flats": len(flats),
         "net_pnl": round(net, 8),
+        "gross_profit": round(sum(wins), 8),
+        "gross_loss": round(sum(losses), 8),
+        "expected_value": round(mean(pnls), 8) if pnls else None,
+        "profit_factor": ratio(sum(wins), abs(sum(losses))),
+        "payoff_ratio": ratio(mean(wins) if wins else 0, abs(mean(losses)) if losses else 0),
         "fees": round(fees, 8),
-        "ending_equity": round(output.config.account.starting_equity + net, 8),
+        "ending_equity": round(starting_equity + net, 8),
     }
 
 
@@ -271,10 +364,9 @@ def drawdown_stats(values: list[float], starting_equity: float) -> dict[str, obj
     }
 
 
-def side_summary(positions: list[object], side: str) -> list[tuple[str, object, str]]:
-    selected = [position for position in positions if position.side == side]
-    closed = [position for position in selected if position.status == "closed"]
-    pnls = [position.realized_pnl for position in closed]
+def side_summary(botruns: list[dict[str, object]], side: str) -> list[tuple[str, object, str]]:
+    selected = [row for row in botruns if row.get("side") == side]
+    pnls = [float(row["pnl"]) for row in selected]
     wins = [value for value in pnls if value > 0]
     losses = [value for value in pnls if value < 0]
     if not selected:
@@ -282,7 +374,7 @@ def side_summary(positions: list[object], side: str) -> list[tuple[str, object, 
     drawdown = drawdown_stats(pnls, 0.0)
     return [
         (f"{side.title()}s", len(selected), "int"),
-        ("Win %", pct(len(wins), len(closed)), "good_pct"),
+        ("Win %", pct(len(wins), len(selected)), "good_pct"),
         ("Net Profit", sum(pnls), "pnl"),
         ("Average Profit", mean(pnls) if pnls else None, "pnl"),
         ("Max DD", drawdown["max"], "risk"),
@@ -292,9 +384,25 @@ def side_summary(positions: list[object], side: str) -> list[tuple[str, object, 
 
 
 def summary_cards(output: RunOutput, stats: dict[str, object], payload: dict[str, object]) -> str:
-    positions = sorted((position for executor in output.executors() for position in executor.ledger.positions.values()), key=lambda item: (item.closed_at or item.opened_at or 0, item.position_id))
-    closed = [position for position in positions if position.status == "closed"]
-    pnls = [position.realized_pnl for position in closed]
+    positions, orders, fills = output_rows(output)
+    return summary_cards_for(output, stats, botrun_rows(output), positions, orders, fills, payload)
+
+
+def executor_summary_cards(output: RunOutput, executor: GridRuntime, payload: dict[str, object]) -> str:
+    positions, orders, fills = executor_rows(executor)
+    return summary_cards_for(output, executor_stats(output, executor), lifecycle_botruns(executor), positions, orders, fills, payload)
+
+
+def summary_section(title: str, cards: str) -> str:
+    return f'<h2 class="summary-heading">{escape(title)}</h2>{cards}'
+
+
+def executor_summary_sections(output: RunOutput, payload: dict[str, object]) -> str:
+    return "".join(summary_section(f"{executor.title} Summary", executor_summary_cards(output, executor, payload)) for executor in output.executors())
+
+
+def summary_cards_for(output: RunOutput, stats: dict[str, object], botruns: list[dict[str, object]], positions: list[object], orders: list[object], fills: list[object], payload: dict[str, object]) -> str:
+    pnls = [float(row["pnl"]) for row in botruns]
     wins = [value for value in pnls if value > 0]
     losses = [value for value in pnls if value < 0]
     flats = [value for value in pnls if value == 0]
@@ -303,19 +411,17 @@ def summary_cards(output: RunOutput, stats: dict[str, object], payload: dict[str
     net = float(stats["net_pnl"])
     starting_equity = output.config.account.starting_equity
     drawdown = drawdown_stats(pnls, starting_equity)
-    starts = [event for executor in output.executors() for event in executor.events if event.get("kind") == "executor_start"]
-    orders = [order for executor in output.executors() for order in executor.ledger.orders]
     canceled = [order for order in orders if order.status == "canceled"]
     candles = len(payload["chart"]["ohlcv"]) if isinstance(payload.get("chart"), dict) else None
     cards = [
         metric_card("Info", [("Bot", stats["bot"], "text"), ("Symbol", output.config.symbol, "text"), ("Window", f"{output.config.start} -> {output.config.end}", "text"), ("Duration", duration_label(output), "text"), ("Candles", candles, "int")]),
-        metric_card("Statistics", [("Botruns", len(starts), "int"), ("Positions", len(positions), "int"), ("Orders", len(orders), "int"), ("Fills", int(stats["fills"]), "int"), ("Cancellations", len(canceled), "int")]),
-        metric_card("Performance", [("Net Profit", net, "pnl"), ("Gross Profit", gross_profit, "pnl"), ("Gross Loss", gross_loss, "pnl"), ("Expected Value", ratio(net, len(closed)), "pnl"), ("Profit Factor", ratio(gross_profit, abs(gross_loss)), "num"), ("Sharpe Ratio", simple_sharpe(pnls), "num"), ("Recovery Factor", ratio(net, float(drawdown["max"] or 0)), "num")]),
-        metric_card("Win/Loss", [("Win %", pct(len(wins), len(closed)), "good_pct"), ("Loss %", pct(len(losses), len(closed)), "bad_pct"), ("Wins", len(wins), "int"), ("Losses", len(losses), "int"), ("Flats", len(flats), "int"), ("Payoff Ratio", ratio(mean(wins) if wins else 0, abs(mean(losses)) if losses else 0), "num")]),
+        metric_card("Statistics", [("Botruns", int(stats["botruns"]), "int"), ("Positions", len(positions), "int"), ("Orders", len(orders), "int"), ("Fills", len(fills), "int"), ("Cancellations", len(canceled), "int")]),
+        metric_card("Performance", [("Net Profit", net, "pnl"), ("Gross Profit", gross_profit, "pnl"), ("Gross Loss", gross_loss, "pnl"), ("Expected Value", stats["expected_value"], "pnl"), ("Profit Factor", stats["profit_factor"], "num"), ("Sharpe Ratio", simple_sharpe(pnls), "num"), ("Recovery Factor", ratio(net, float(drawdown["max"] or 0)), "num")]),
+        metric_card("Win/Loss", [("Win %", pct(len(wins), len(botruns)), "good_pct"), ("Loss %", pct(len(losses), len(botruns)), "bad_pct"), ("Wins", len(wins), "int"), ("Losses", len(losses), "int"), ("Flats", len(flats), "int"), ("Payoff Ratio", stats["payoff_ratio"], "num")]),
         metric_card("Wins", [("Wins", len(wins), "int"), ("Net Profit", gross_profit, "pnl"), ("Average Win Size", mean(wins) if wins else None, "pnl"), ("Largest Win Size", max(wins) if wins else None, "pnl"), ("Smallest Win Size", min(wins) if wins else None, "pnl"), ("Longest Win Streak", streak(pnls, True), "int")]),
         metric_card("Losses", [("Losses", len(losses), "int"), ("Net Loss", gross_loss, "pnl"), ("Average Loss Size", mean(losses) if losses else None, "pnl"), ("Largest Loss Size", min(losses) if losses else None, "pnl"), ("Smallest Loss Size", max(losses) if losses else None, "pnl"), ("Longest Loss Streak", streak(pnls, False), "int")]),
-        metric_card("Long", side_summary(positions, "long")),
-        metric_card("Short", side_summary(positions, "short")),
+        metric_card("Long", side_summary(botruns, "long")),
+        metric_card("Short", side_summary(botruns, "short")),
         metric_card("Drawdown", [("Max Drawdown", drawdown["max"], "risk"), ("Max DD %", drawdown["max_pct"], "risk_pct"), ("Total DD", drawdown["total"], "risk"), ("Average DD", drawdown["average"], "risk"), ("Longest DD Streak", drawdown["longest"], "int")]),
     ]
     return '<section class="summary-row">' + "".join(cards) + "</section>"
@@ -434,6 +540,36 @@ def executor_starting_price(events: list[dict[str, object]]) -> object:
     return start.get("entry") if start else "na"
 
 
+def executor_time(events: list[dict[str, object]], kind: str) -> str:
+    event = next((row for row in events if row.get("kind") == kind), None)
+    return chart_time(int(event["ts"])) if event and event.get("ts") is not None else "na"
+
+
+def botruns_table(executor: GridRuntime, toggle_target: str = "") -> str:
+    body = "".join(
+        "<tr>"
+        + cell(row["botrun_id"], cls="text")
+        + cell(row["side"], cls="center")
+        + cell(chart_time(int(row["ts_start"])), cls="text")
+        + cell(chart_time(int(row["ts_stop"])), cls="text")
+        + cell(row["reason"], cls="center")
+        + pnl_cell(row["pnl"])
+        + num_cell(row["fees"])
+        + cell(row["positions"], cls="num")
+        + cell(row["orders"], cls="num")
+        + cell(row["fills"], cls="num")
+        + "</tr>"
+        for row in lifecycle_botruns(executor)
+    )
+    return sortable_table(
+        f"{toggle_target}-table" if toggle_target else "botruns-table",
+        "Botruns",
+        [("Botrun", "text"), ("Side", "center"), ("Start", "text"), ("Stop", "text"), ("Reason", "center"), ("PnL", "num"), ("Fees", "num"), ("Positions", "num"), ("Orders", "num"), ("Fills", "num")],
+        body,
+        toggle_target=toggle_target,
+    )
+
+
 def positions_table(output: RunOutput, toggle_target: str = "", ledger: object | None = None) -> str:
     ledger = ledger or output.ledger
     rows: list[str] = []
@@ -509,7 +645,8 @@ def fills_table(fills: list[object], prefix: str) -> str:
 
 def executor_sections(output: RunOutput, executor: object, index: int) -> str:
     return (
-        config_table(output, f"executor-{index}-configuration", executor.plan)
+        botruns_table(executor, f"executor-{index}-botruns")
+        + config_table(output, f"executor-{index}-configuration", executor.plan)
         + grid_level_table(output, f"executor-{index}-grid-levels", executor.plan)
         + positions_table(output, f"executor-{index}-positions", executor.ledger)
     )
@@ -529,16 +666,19 @@ def executor_table(output: RunOutput, stats: dict[str, object]) -> str:
             + cell(executor, cls="center")
             + cell(output.config.symbol, cls="center")
             + cell(f"{output.config.start} to {output.config.end}", cls="center")
+            + cell(executor_time(row.events, "executor_start"), cls="text")
+            + cell(executor_time(row.events, "executor_stop"), cls="text")
+            + cell(len(lifecycle_botruns(row)), cls="num")
             + num_cell(executor_starting_price(row.events))
             + cell(len(row.ledger.positions), cls="num")
             + pnl_cell(row.ledger.realized_pnl())
             + "</tr>"
-            + detail_row(target, 10, executor_sections(output, row, index))
+            + detail_row(target, 13, executor_sections(output, row, index))
         )
     return sortable_table(
         "executors-table",
         "Executor Table",
-        [("", "chev"), ("Executor", "text"), ("Risk", "center"), ("Signaler", "center"), ("Type", "center"), ("Symbol", "center"), ("Window", "center"), ("Starting Price", "num"), ("Positions", "num"), ("Net PnL", "num")],
+        [("", "chev"), ("Executor", "text"), ("Risk", "center"), ("Signaler", "center"), ("Type", "center"), ("Symbol", "center"), ("Window", "center"), ("Start", "text"), ("Stop", "text"), ("Botruns", "num"), ("Starting Price", "num"), ("Positions", "num"), ("Net PnL", "num")],
         "".join(rows),
         "h2",
     )
@@ -559,6 +699,7 @@ def report_html(output: RunOutput, payload: dict[str, object]) -> str:
     h2 {{ margin: 0; font-size: 16px; font-weight: 300; color: #e5e7eb; }}
     h3 {{ margin: 0; font-size: 14px; font-weight: 300; color: #e5e7eb; }}
     .summary-row {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 12px; }}
+    .summary-heading {{ margin: 14px 0 8px; }}
     .summary-card {{ background: #151a21; border: 1px solid #2b3440; border-radius: 6px; padding: 8px 9px; min-width: 0; }}
     .summary-title {{ color: #e5e7eb; font-size: 12px; font-weight: 400; margin-bottom: 7px; }}
     .metric-row {{ display: flex; justify-content: space-between; gap: 10px; line-height: 1.55; }}
@@ -593,7 +734,8 @@ def report_html(output: RunOutput, payload: dict[str, object]) -> str:
 </head>
 <body>
   <h1>{escape(title)}</h1>
-  {summary_cards(output, stats, payload)}
+  {summary_section("Overall Summary", summary_cards(output, stats, payload))}
+  {executor_summary_sections(output, payload)}
   <div class="chart-toolbar">
     <div id="chart-readout"></div>
     <div class="legend">

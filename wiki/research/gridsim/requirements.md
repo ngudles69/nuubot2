@@ -239,6 +239,9 @@ Chart display should follow the `nuubot2` concept:
 - Multi-leg price subcharts must use the same y-axis min/max so leg charts are visually comparable.
 - For long+short or grid+hedge runs, each leg should have its own candlestick subchart and its own component-owned display items.
 - The first visualization proof renders two candlestick subcharts over the same candles: the top panel decorated by the current grid bot, the lower panel reserved for the second bot or hedge leg.
+- Headline summary wins/losses must be by executor botrun, not by internal
+  grid position row. Each `executor_start` to `executor_stop` lifecycle is one
+  botrun.
 
 ## Analyzer And Optimizer Requirements
 
@@ -338,6 +341,7 @@ Every implemented stage must have:
 - a bot folder under `workspace/research/gridsim/bot_<id>/`;
 - an editable `config.toml` in that bot folder copied from the seed template;
 - `bot_<id>.json` with config, data root, source files, market window, stats, and timings;
+- per-executor botrun stats plus overall botrun stats;
 - a chart/report artifact when visualization exists;
 - enough DB order/fill/position rows to manually audit PnL;
 - deterministic run IDs or a clear rerun command.
