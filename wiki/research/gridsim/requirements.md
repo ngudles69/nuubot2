@@ -106,6 +106,9 @@ Minimum first grid behavior:
 - Short grid: sell higher, buy one level lower.
 - Boundary levels act as stop/exit/range edges.
 - Each completed cycle records entry, exit, quantity, gross PnL, fees, slippage, and net PnL.
+- For signal-driven runs, upper/lower bounds and levels must be recalculated
+  from the actual executable entry quote after the signal. The template
+  `grid.entry_price` is only a fallback/display anchor before the first entry.
 
 ## Scenario Classes
 

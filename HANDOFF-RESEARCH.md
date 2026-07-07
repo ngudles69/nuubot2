@@ -80,6 +80,9 @@ workspace/research/gridsim/bot_<id>/
 - Signal timing is explicit: `crossover_bar_ts` is the closed bar where EMA
   crossed, `signal_bar_ts`/`signal_ts` is the next bar open, and executor entry
   requires `entry_ts > signal_ts`.
+- Signal-driven grid bounds are per botrun. Upper/lower/levels are recalculated
+  from the actual entry quote after the signal; long uses ask, short uses bid.
+  Template `grid.entry_price` is only fallback/display for these runs.
 - Each `signal_id` is consumed once to start the paired Executor 1 / Executor 2
   lifecycle. Stale signals while a pair is active do not re-enter.
 - Bot JSON now stores `signals[]` plus both executors' lifecycle `events[]` with
@@ -128,13 +131,13 @@ workspace/research/gridsim/bot_<id>/
   `workspace/research/gridsim/bot_10/bot_10.html`.
 - `bash ./gridsim.sh run 8` passed and wrote:
   `workspace/research/gridsim/bot_8/bot_8.html`.
-- Bot 8 stats after EMA-cross rerun:
-  `combined_botruns=142`, `positions=923`, `orders=3124`, `fills=1846`,
-  `wins=7`, `losses=135`, `net_pnl=-2569.99728956`.
+- Bot 8 stats after per-entry anchoring EMA-cross rerun:
+  `combined_botruns=50`, `positions=708`, `orders=1866`, `fills=1416`,
+  `wins=25`, `losses=25`, `net_pnl=-428.55696602`.
 - Bot 8 signal invariant check passed from `bot_8.json`:
-  `signals=91`, `executor_starts=142`, `consumed_signal_ids=71`,
-  every consumed signal starts exactly `gridbot` and `bot2`, and
-  `bad_timing=0`.
+  `signals=91`, `executor_starts=50`, `consumed_signal_ids=25`,
+  every consumed signal starts exactly `gridbot` and `bot2`,
+  `bad_timing=0`, and `bad_bounds=0`.
 - Playwright screenshot refreshed at:
   `workspace/research/gridsim/bot_8/playwright/report_full.png`.
 - Visual screenshot check: report is readable, chart is nonblank, y-axis is no

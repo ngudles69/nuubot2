@@ -293,6 +293,9 @@ Current GridSim proof keeps the config simple: the template defines Executor 1.
 The simulator creates Executor 2 as the opposite-side grid on the same trigger
 and stops both on the same boundary/run-end event. This exists to prove long
 and short execution paths before broader research parameter tuning.
+For signal-driven runs, `grid.entry_price` is not the botrun anchor. Each
+executor recalculates its grid upper/lower bounds and levels from the actual
+entry quote after the signal: long uses ask, short uses bid.
 
 ## Signaler And Regime
 
@@ -310,6 +313,8 @@ Current EMA-cross signaler:
 - emits the signal at the next bar open, stored as `signal_bar_ts`;
 - requires executor entry on a quote timestamp strictly greater than
   `signal_ts`;
+- anchors the executor grid from the actual entry quote after that signal, not
+  from the template `grid.entry_price`;
 - consumes each `signal_id` once to start the paired Executor 1 and Executor 2
   lifecycle.
 

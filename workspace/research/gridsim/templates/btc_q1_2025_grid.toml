@@ -30,6 +30,8 @@ slippage_pct = 0.03
 
 [grid]
 side = "long"
+# Signal-driven runs recalculate botrun bounds from the executable entry quote
+# after the signal. This is only a fallback/display anchor before first entry.
 entry_price = 93615.61
 investment = 2000
 upper_pct = 5

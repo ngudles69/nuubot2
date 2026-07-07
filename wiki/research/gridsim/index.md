@@ -94,6 +94,9 @@ EMA-cross signals follow the same no-lookahead timing contract as the main
   crossover bar is confirmed closed.
 - `entry`: the paired executors can start only on a quote timestamp strictly
   greater than the signal timestamp.
+- grid upper/lower bounds and levels are recalculated per executor botrun from
+  that executor's actual entry quote. Template `grid.entry_price` is only a
+  fallback/display anchor for signal-driven runs.
 - each `signal_id` is consumed once to start the Executor 1 and Executor 2 pair;
   stale or duplicate signals cannot start another pair.
 
@@ -140,9 +143,10 @@ It generated the current Q1 2025 BTCUSDT EMA-cross report with:
 - one standalone `bot_<id>.html` file plus `config.toml`, `bot_<id>.db`,
   and `bot_<id>.json`.
 
-Latest bot 8 proof stats: `signals=91`, `consumed_signal_ids=71`,
-`combined_botruns=142`, `positions=923`, `orders=3124`, `fills=1846`,
-`wins=7`, `losses=135`, `net_pnl=-2569.99728956`.
+Latest bot 8 proof stats after per-entry grid anchoring: `signals=91`,
+`consumed_signal_ids=25`, `combined_botruns=50`, `positions=708`,
+`orders=1866`, `fills=1416`, `wins=25`, `losses=25`,
+`net_pnl=-428.55696602`.
 
 ## Integration Intent
 

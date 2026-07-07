@@ -64,16 +64,13 @@ class GridSimTests(unittest.TestCase):
 
     def test_emacross_signal_uses_next_bar_and_later_quote(self) -> None:
         hour = 3_600_000
-        events = tuple(
-            Event("quote", ts, bid=price, ask=price)
-            for ts, price in (
-                (0, 10.0),
-                (hour, 9.0),
-                (2 * hour, 12.0),
-                (3 * hour, 12.0),
-                (3 * hour + 1000, 12.0),
-                (3 * hour + 2000, 12.0),
-            )
+        events = (
+            Event("quote", 0, bid=10.0, ask=10.0),
+            Event("quote", hour, bid=9.0, ask=9.0),
+            Event("quote", 2 * hour, bid=12.0, ask=12.0),
+            Event("quote", 3 * hour, bid=12.0, ask=12.0),
+            Event("quote", 3 * hour + 1000, bid=11.9, ask=12.1),
+            Event("quote", 3 * hour + 2000, bid=12.0, ask=12.0),
         )
         config = BotConfig(
             name="emacross smoke",
@@ -82,7 +79,7 @@ class GridSimTests(unittest.TestCase):
             end="smoke",
             signaler=SignalerConfig("emacross", fast=1, slow=2),
             account=Account("research", 10000, 0.05, 0.05, 0.03, 1),
-            grid=GridConfig("long", 12, 1000, 5, 5, 5, 5),
+            grid=GridConfig("long", 10, 1000, 5, 5, 5, 5),
             events=events,
             raw={
                 "signaler": {"signal_kind": "emacross"},
@@ -98,6 +95,11 @@ class GridSimTests(unittest.TestCase):
         self.assertEqual(output.signals[0].signal_bar_ts, 3 * hour)
         self.assertEqual([row["ts"] for row in starts], [3 * hour + 1000, 3 * hour + 1000])
         self.assertEqual([row["side"] for row in starts], ["long", "short"])
+        self.assertEqual([row["entry"] for row in starts], [12.1, 11.9])
+        self.assertAlmostEqual(starts[0]["lower"], 11.495)
+        self.assertAlmostEqual(starts[0]["upper"], 12.705)
+        self.assertAlmostEqual(starts[1]["lower"], 11.305)
+        self.assertAlmostEqual(starts[1]["upper"], 12.495)
         self.assertEqual(starts[0]["signal_id"], output.signals[0].signal_id)
         self.assertGreater(starts[0]["ts"], starts[0]["signal_ts"])
 

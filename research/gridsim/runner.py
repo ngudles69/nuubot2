@@ -58,7 +58,7 @@ class ManualGridRunner:
         self.used_signals: set[str] = set()
         self.last_exit_ts = -1
 
-    def build_plan(self, side: str) -> GridPlan:
+    def build_plan(self, side: str, entry_price: float | None = None) -> GridPlan:
         return GridExecutor(
             GridExecutorConfig(
                 investment=self.config.grid.investment,
@@ -67,7 +67,7 @@ class ManualGridRunner:
                 levels=self.config.grid.levels,
                 reserve_pct=self.config.grid.reserve_pct,
             )
-        ).start_plan(side, self.config.grid.entry_price)
+        ).start_plan(side, entry_price if entry_price is not None else self.config.grid.entry_price)
 
     def build_runtime(self, name: str, title: str, side: str) -> GridRuntime:
         return GridRuntime(name, title, self.build_plan(side), Ledger(self.config.account))
@@ -125,7 +125,11 @@ class ManualGridRunner:
 
     def start_all(self, ts: int, quote: Event, signal: Event, signal_id: str) -> None:
         for executor in self.executors:
-            self.start_grid(executor, ts, quote.ask if executor.plan.side == "long" else quote.bid, signal, signal_id)
+            entry_price = quote.ask if executor.plan.side == "long" else quote.bid
+            executor.plan = self.build_plan(executor.plan.side, entry_price)
+            if executor is self.primary:
+                self.plan = executor.plan
+            self.start_grid(executor, ts, entry_price, signal, signal_id)
 
     def start_grid(self, executor: GridRuntime, ts: int, entry_price: float, signal: Event, signal_id: str) -> None:
         executor.active = True
