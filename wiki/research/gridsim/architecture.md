@@ -398,6 +398,9 @@ The first ECharts proof renders two price subcharts over the same candle stream:
 - lower panel: second bot or hedge placeholder candles with no bot-specific overlays yet;
 - both panels share x-axis, y-axis min/max, crosshair, and dataZoom.
 - large execution datasets are chart-aggregated to hourly candles for report size, while replay can still run on finer quote events.
+- quote-only replay data does not contain traded volume. Reports use matching
+  Binance kline parquet volume from `C:\workspace\data\parquet\<SYMBOL>\1s\`
+  when available, and never substitute quote-row counts as volume.
 
 Minimum chart display items:
 

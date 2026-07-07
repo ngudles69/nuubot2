@@ -70,6 +70,9 @@ and align right. Report typography should stay light, with heavier weight
 reserved only for values that need quick scanning. PnL values use two decimals
 and green/red sign coloring. Report charts let ECharts auto-scale the y-axis
 from the rendered candles instead of forcing a fixed full-run price range.
+For prepared quote replays, the volume panel uses local Binance kline parquet
+volume from `C:\workspace\data\parquet\<SYMBOL>\1s\` when those files exist;
+quote-row counts must not be shown as volume.
 Grid level rows include level, allocated investment, size, buy/sell prices,
 fees, cycle PnL, and boundary-loss estimate. Grid allocation keeps 5% of the
 configured investment as reserve, then divides the remaining 95% across active

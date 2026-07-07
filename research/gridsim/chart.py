@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .chart_items import chart_time
+from .data import load_kline_volumes
 from .executors.grid import chart_display as grid_chart_display
 from .runner import RunOutput
 from .signalers.manual import chart_display as manual_signaler_chart_display
@@ -70,13 +71,25 @@ def quote_rows(output: RunOutput) -> list[dict[str, Any]]:
                 "high": round(max(open_price, close_price, quote.bid, quote.ask), 8),
                 "low": round(min(open_price, close_price, quote.bid, quote.ask), 8),
                 "close": round(close_price, 8),
-                "volume": 1.0,
+                "volume": 0.0,
                 "bid": quote.bid,
                 "ask": quote.ask,
             }
         )
         previous_mid = mid
-    return aggregate_rows(rows, 3_600_000) if len(rows) > 5_000 else rows
+    bucket_ms = 3_600_000 if len(rows) > 5_000 else 0
+    rows = aggregate_rows(rows, bucket_ms) if bucket_ms else rows
+    return attach_real_volume(output, rows, bucket_ms)
+
+
+def attach_real_volume(output: RunOutput, rows: list[dict[str, Any]], bucket_ms: int) -> list[dict[str, Any]]:
+    data = output.config.data
+    if data is None or bucket_ms <= 0:
+        return rows
+    volumes = load_kline_volumes(output.config.symbol, output.config.start, output.config.end, data, bucket_ms)
+    if not volumes:
+        return rows
+    return [{**row, "volume": round(volumes.get(int(row["ts"]), 0.0), 8)} for row in rows]
 
 
 def aggregate_rows(rows: list[dict[str, Any]], bucket_ms: int) -> list[dict[str, Any]]:
@@ -92,7 +105,7 @@ def aggregate_rows(rows: list[dict[str, Any]], bucket_ms: int) -> list[dict[str,
                 "high": row["high"],
                 "low": row["low"],
                 "close": row["close"],
-                "volume": 1.0,
+                "volume": float(row.get("volume") or 0.0),
                 "bid": row["bid"],
                 "ask": row["ask"],
             }
@@ -100,7 +113,7 @@ def aggregate_rows(rows: list[dict[str, Any]], bucket_ms: int) -> list[dict[str,
         current["high"] = max(float(current["high"]), float(row["high"]))
         current["low"] = min(float(current["low"]), float(row["low"]))
         current["close"] = row["close"]
-        current["volume"] = float(current["volume"]) + 1
+        current["volume"] = float(current["volume"]) + float(row.get("volume") or 0.0)
         current["bid"] = row["bid"]
         current["ask"] = row["ask"]
     return list(buckets.values())

@@ -62,6 +62,9 @@ workspace/research/gridsim/results/bot_<id>/
   fills.
 - Report charts render two price panels, each with an equity panel, plus one
   volume panel. ECharts auto-scales price axes from rendered candles.
+- Volume panels use real Binance kline parquet volume from
+  `C:\workspace\data\parquet\<SYMBOL>\1s\` when available. Quote-row counts
+  are not used as fake volume.
 - Research-local `account.py`, `ledger.py`, `position.py`, `order.py`, and
   `fill.py` remain only because `nuubot2` does not yet have canonical shared
   owners for those objects.
@@ -105,7 +108,8 @@ workspace/research/gridsim/results/bot_<id>/
 - Playwright screenshot refreshed at:
   `workspace/research/gridsim/results/bot_8/playwright/report_full.png`.
 - Visual screenshot check: report is readable, chart is nonblank, y-axis is no
-  longer flat, equity/volume panels render, and executor table/filter align.
+  longer flat, equity/volume panels render, volume is no longer a uniform
+  row-count block, and executor table/filter align.
 - Artifact check: `bot_8/` contains `bot_8.html`, `bot_8.db`,
   `bot_8.config.toml`, `bot_8.json`, and `playwright/`.
 - DB check on copied `bot_8.db` succeeded; it is a full copy of

@@ -133,13 +133,14 @@ class GridSimTests(unittest.TestCase):
 
     def test_chart_aggregation_keeps_ohlc_range(self) -> None:
         rows = [
-            {"time": "t1", "ts": 1, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 0, "bid": 100, "ask": 100},
-            {"time": "t2", "ts": 2, "open": 100, "high": 106, "low": 98, "close": 105, "volume": 0, "bid": 105, "ask": 105},
+            {"time": "t1", "ts": 1, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 2, "bid": 100, "ask": 100},
+            {"time": "t2", "ts": 2, "open": 100, "high": 106, "low": 98, "close": 105, "volume": 3, "bid": 105, "ask": 105},
         ]
         self.assertEqual(aggregate_rows(rows, 10)[0]["open"], 100)
         self.assertEqual(aggregate_rows(rows, 10)[0]["high"], 106)
         self.assertEqual(aggregate_rows(rows, 10)[0]["low"], 98)
         self.assertEqual(aggregate_rows(rows, 10)[0]["close"], 105)
+        self.assertEqual(aggregate_rows(rows, 10)[0]["volume"], 5)
 
 
 if __name__ == "__main__":
