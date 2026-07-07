@@ -5,6 +5,14 @@
 - Read `wiki/index.md` before changing project direction, architecture, or code.
 - Treat `wiki/**` as this repo's durable project intelligence and guidance.
 - Keep the wiki current when decisions change.
+- Handoff files are worktree-specific: `master`/main uses `HANDOFF.md`;
+  `nuubot2-research` uses `HANDOFF-RESEARCH.md`.
+- Keep grid-bot research changes inside `research/**`,
+  `workspace/research/**`, and `wiki/research/gridsim/**` unless the user
+  explicitly asks to edit elsewhere.
+- If shared code such as core or logging must change, keep that change in a
+  small standalone commit for early migration to `main`, then merge `main` back
+  into the research worktree.
 - Do not copy the old `D:\rust\nuubot\wiki` into this repo.
 - Use `D:\rust\nuubot\wiki\AGENTS.md` to understand what the old wiki was
   meant to contain: project intent, design decisions, object boundaries, runtime
