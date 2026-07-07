@@ -1,4 +1,4 @@
-from gridsim.botmanager import main
+from .botmanager import main
 
 
 if __name__ == "__main__":

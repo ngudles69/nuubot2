@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from gridsim.config import BotConfig, Event
-from gridsim.grid import GridPlan, build_grid
-from gridsim.ledger import Ledger
-from gridsim.order import Order
+from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig, GridPlan
+
+from .config import BotConfig, Event
+from .ledger import Ledger
+from .order import Order
 
 
 @dataclass(slots=True)
@@ -21,7 +22,15 @@ class ManualGridRunner:
         self.config = config
         self.config.account.reserve(config.grid.investment)
         self.ledger = Ledger(config.account)
-        self.plan = build_grid(config.grid)
+        self.plan = GridExecutor(
+            GridExecutorConfig(
+                investment=config.grid.investment,
+                upper_pct=config.grid.upper_pct,
+                lower_pct=config.grid.lower_pct,
+                levels=config.grid.levels,
+                reserve_pct=config.grid.reserve_pct,
+            )
+        ).start_plan(config.grid.side, config.grid.entry_price)
         self.pending_signal: Event | None = None
         self.used_signals: set[str] = set()
         self.last_exit_ts = -1

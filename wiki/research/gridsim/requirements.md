@@ -15,13 +15,13 @@ The simulator is a research tool first. It should make it easy to compare grid s
 
 ## Data Requirements
 
-Use `D:\workspace\data` for this project unless the user changes it.
+Use `C:\workspace\data` for this project unless the user changes it.
 
 Confirmed current data:
 
-- 1s BTCUSDT parquet exists at `D:\workspace\data\binance\parquet\spot\monthly\klines\BTCUSDT\1s\`.
+- 1s BTCUSDT parquet exists at `C:\workspace\data\binance\parquet\spot\monthly\klines\BTCUSDT\1s\`.
 - Current 1s schema includes `open_time_us`, `open`, `high`, `low`, `close`, `volume`, `close_time_us`, `quote_volume`, `trade_count`, `taker_buy_base_volume`, and `taker_buy_quote_volume`.
-- Prepared Nautilus quote catalogs also exist under `D:\workspace\data\nautilus\quotes\BTCUSDT\`.
+- Prepared Nautilus quote catalogs also exist under `C:\workspace\data\nautilus\quotes\BTCUSDT\`.
 - The first larger-window proof uses prepared BTCUSDT 1m quote parquet for `2025-01-01` to `2025-03-31`.
 
 Working rule:
@@ -78,7 +78,8 @@ Options:
 
 ## Grid Mechanics Requirements
 
-Use `nuutrader6` GHBot as the working behavior reference for formulas, then simplify where possible.
+Use `nuutrader6` GHBot as the working behavior reference for formulas, but
+execute current grid math through `nuubot.executors.grid.GridExecutor`.
 
 Confirmed GHBot mechanics to preserve or explicitly classify:
 
@@ -335,9 +336,9 @@ Every implemented stage must have:
 - one command to rerun the same config;
 - a checked-in example config;
 - a result folder under `workspace/research/gridsim/results/`;
-- `result.json` with config, data root, source files, market window, stats, and timings;
+- `bot_<id>.json` with config, data root, source files, market window, stats, and timings;
 - a chart/report artifact when visualization exists;
-- enough order/fill/position rows to manually audit PnL;
+- enough DB order/fill/position rows to manually audit PnL;
 - deterministic run IDs or a clear rerun command.
 
 Future users should be able to come back months later, open the wiki, run one command, and reproduce the same result from the same data window.

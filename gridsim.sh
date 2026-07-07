@@ -16,8 +16,8 @@ elif [[ $# -ge 2 && "$1" == "create" ]]; then
   args=(create "$file" "$@")
 fi
 
-cd "$root/research/gridsim"
+cd "$root"
 export GRIDSIM_TEMPLATE_DIR="$root/workspace/research/gridsim/templates"
 export GRIDSIM_RESULT_ROOT="$root/workspace/research/gridsim/results"
 export GRIDSIM_DB_PATH="$root/workspace/db/research.db"
-exec uv run python -m gridsim "${args[@]}"
+exec uv run python -m research.gridsim.gridsim "${args[@]}"

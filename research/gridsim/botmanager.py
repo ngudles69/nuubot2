@@ -5,13 +5,14 @@ from contextlib import closing
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 from time import perf_counter
 from typing import Any
 
-from gridsim.config import DB_PATH, RESULT_ROOT, load_bot_config, resolve_template
-from gridsim.runner import ManualGridRunner
-from gridsim.report import write_result
+from .config import DB_PATH, RESULT_ROOT, load_bot_config, resolve_template
+from .runner import ManualGridRunner
+from .report import write_result
 
 
 CREATE_BOT_SQL = """
@@ -120,9 +121,11 @@ class BotManager:
         try:
             config = load_bot_config(template_path)
             output = ManualGridRunner(config).run()
-            run_dir = self.result_root / run_dir_name(bot_id, config.symbol, config.start, config.end)
+            run_dir = self.result_root / run_dir_name(bot_id)
             result = write_result(run_dir, template_path, output, ["./gridsim.sh", *argv], perf_counter() - started)
             self.store_ledger(bot_id, str(run_dir), output)
+            db_file = f"{run_dir.name}.db"
+            shutil.copyfile(self.db_path, run_dir / db_file)
         except Exception as exc:
             self.update(bot_id, status="error", error_text=str(exc), updated_at=utc_now())
             raise
@@ -250,8 +253,8 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def run_dir_name(bot_id: int, symbol: str, start: str, end: str) -> str:
-    return f"bot_{bot_id}_{symbol.lower()}_{start}_{end}".replace(":", "")
+def run_dir_name(bot_id: int) -> str:
+    return f"bot_{bot_id}"
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -4,60 +4,67 @@ Last updated: 2026-07-07
 
 ## Focus
 
-- This worktree is `nuubot2-research`.
-- Current research lane: grid-bot / GridSim research.
-- Keep this lane scoped so other research lanes can live beside it later.
+- Worktree: `D:\rust\nuubot2-research`.
+- Current lane: GridSim / grid-bot research.
+- Keep GridSim research under `research/gridsim/**`,
+  `wiki/research/gridsim/**`, and `workspace/research/gridsim/**`.
+- Runtime manager DB: `workspace/db/research.db`.
+- Root command: `./gridsim.sh`.
 
-## Persistent Research Layout
+## Decisions
 
-- GridSim prototype/source research belongs under `research/gridsim/**`.
-- Durable GridSim research docs live under `wiki/research/gridsim/**`.
-- Runtime or generated GridSim workspace artifacts live under
-  `workspace/research/gridsim/**`.
-- Root GridSim command is `./gridsim.sh`.
-- `./gridsim.sh` uses templates from `workspace/research/gridsim/templates/`,
-  writes results to `workspace/research/gridsim/results/`, and uses
-  `workspace/db/research.db`.
-- GridSim package defaults match that layout; tests may still use explicit
-  prototype fixture paths under `research/gridsim/workspace/templates/`.
-- Each result folder should contain exactly one report:
-  `report_<run_id>.html`.
-- Do not add new GridSim outputs to root `workspace/{config,results,templates}`
-  unless the user asks.
+- GridSim is branch-scoped research. Experimental simulator/report code can
+  live here until it proves useful.
+- Common logic belongs in shared `nuubot/**` code. If GridSim finds a common
+  bug or useful small primitive, fix it in this worktree, migrate that patch to
+  `main`, then sync back.
+- Grid math is shared now. GridSim calls
+  `nuubot.executors.grid.GridExecutor`; it does not carry a duplicate
+  `grid.py`.
+- `GridExecutorConfig.reserve_pct` defaults to `0` so existing main behavior
+  stays unchanged. GridSim configs pass `reserve_pct = 5`.
+- `research/gridsim` is no longer a nested project. It has no local
+  `pyproject.toml`, `uv.lock`, `.venv`, local wiki, local workspace, local
+  README, or local AGENTS file.
+- GridSim uses the repo-root venv through `uv run` from the repo root.
 
 ## Current Status
 
-- `AGENTS.md` records the worktree handoff rule and GridSim research scope.
-- `AGENTS.md` was committed on `nuubot2-research`, merged into `master`, then
-  merged back here.
-- Both `master` and `nuubot2-research` point at commit `083c390`.
-- Layout cleanup moved the durable GridSim note to
-  `wiki/research/gridsim/index.md`.
-- Tracked GridSim research templates/results moved from root `workspace/**` to
-  `workspace/research/gridsim/**`.
-- Root `gridsim.sh` now replaces `research/gridsim/gridsim.sh`.
-- Direct GridSim defaults now point at `workspace/research/gridsim/**` and
-  `workspace/db/research.db`, matching the root script.
-- GridSim report writer now emits only `report_<run_id>.html`; the duplicate
-  `report_gridbot.html` output was removed.
-- `report_<run_id>.html` now reads as a report: title, one-row summary, chart,
-  expand/collapse controls, executor table, configuration, grid levels,
-  positions, orders, and fills.
-- Report tables are filterable and sortable; rows with nested content use a
-  first-column chevron.
-- Report typography should stay light; use heavier weight only for values that
-  need quick scanning.
-- Worktree has uncommitted layout and command fixes.
+- Source layout is now:
 
-## Objective Snapshot
+```text
+research/
+  gridsim/
+    executors/
+    signalers/
+    gridsim.py
+    ...
+```
 
-- `wiki/research/gridsim/index.md` preserves the standalone `D:\rust\gridsim`
-  prototype inside `nuubot2` as research material.
-- `research/gridsim/**` contains the copied prototype: package code, tests,
-  templates, config, local copied wiki, transcript, and proof commands.
-- Research objective: test grid-bot replay/analyzer ideas on local crypto data,
-  compare grid settings, inspect fills/PnL/chart overlays, and later port only
-  useful pieces into canonical `nuubot2` code.
+- Durable docs live in:
+  - `wiki/research/gridsim/index.md`
+  - `wiki/research/gridsim/requirements.md`
+  - `wiki/research/gridsim/architecture.md`
+- Templates live in `workspace/research/gridsim/templates/`.
+- Result folders use:
+
+```text
+workspace/research/gridsim/results/bot_<id>/
+  bot_<id>.html
+  bot_<id>.db
+  bot_<id>.config.toml
+  bot_<id>.json
+  playwright/
+```
+
+- Report format remains: title, summary cards, chart, expand/collapse
+  controls, executor table, configuration, grid levels, positions, orders, and
+  fills.
+- Report charts render two price panels, each with an equity panel, plus one
+  volume panel. ECharts auto-scales price axes from rendered candles.
+- Research-local `account.py`, `ledger.py`, `position.py`, `order.py`, and
+  `fill.py` remain only because `nuubot2` does not yet have canonical shared
+  owners for those objects.
 
 ## Active Agents
 
@@ -69,52 +76,44 @@ Last updated: 2026-07-07
 
 ## Files Changed
 
-- `AGENTS.md`
 - `HANDOFF-RESEARCH.md`
-- `wiki/index.md`
-- `wiki/research/gridsim/index.md`
-- `research/gridsim/README.md`
 - `gridsim.sh`
-- `research/gridsim/gridsim/config.py`
-- `research/gridsim/gridsim/botmanager.py`
-- `research/gridsim/gridsim/report.py`
-- `research/gridsim/tests/test_gridsim.py`
+- `pyproject.toml`
+- `uv.lock`
+- `nuubot/executors/grid/grid.py`
+- `tests/test_grid_executor.py`
+- `tests/test_gridsim.py`
+- `research/__init__.py`
+- `research/gridsim/**`
+- `wiki/index.md`
+- `wiki/research/gridsim/**`
 - `workspace/research/gridsim/templates/**`
-- `workspace/research/gridsim/results/**`
 
 ## Proof
 
-- Ran git status/diff/log checks.
-- Read `wiki/index.md`, `wiki/research/gridsim/index.md`,
-  `research/gridsim/README.md`, and `research/gridsim/wiki/**` overview docs.
-- Created smoke config:
-  `workspace/research/gridsim/templates/smoke_long_grid.toml`.
-- Ran `./gridsim.sh -f smoke_long_grid.toml` -> `bot_id 1`.
-- Ran `./gridsim.sh run 1` -> result dir
-  `workspace/research/gridsim/results/bot_1_btcusdt_smoke_smoke`.
-- Ran `./gridsim.sh -f workspace/research/gridsim/templates/smoke_long_grid.toml`
-  -> `bot_id 2`.
-- Ran `./gridsim.sh run 2` -> result dir
-  `workspace/research/gridsim/results/bot_2_btcusdt_smoke_smoke`.
-- Verified DB exists at `workspace/db/research.db`.
-- Ran `./gridsim.sh -f smoke_long_grid.toml` -> `bot_id 3`.
-- Ran `./gridsim.sh run 3` -> result dir
-  `workspace/research/gridsim/results/bot_3_btcusdt_smoke_smoke` with one
-  report: `report_bot_3_btcusdt_smoke_smoke.html`.
-- Ran `PYTHONPATH=. uv run python tests/test_gridsim.py` from
-  `research/gridsim`; 7 tests passed.
-- Verified every folder under `workspace/research/gridsim/results/` has exactly
-  one `*.html` report.
-- Generated smoke report contains the report title, summary/chart sections,
-  expand/collapse controls, executor/config/grid/position/order/fill tables,
-  table filters, sortable headers, and one `report_<run_id>.html` file.
-- Ran `./gridsim.sh -f smoke_long_grid.toml` -> `bot_id 7`.
-- Ran `./gridsim.sh run 7` -> result dir
-  `workspace/research/gridsim/results/bot_7_btcusdt_smoke_smoke`, one report
-  `report_bot_7_btcusdt_smoke_smoke.html`, light font marker, expandable
-  chevrons, filterable/sortable tables, and DB at `workspace/db/research.db`.
+- `uv lock` resolved root dependency set and added `duckdb`.
+- `uv run python tests\test_grid_executor.py` passed.
+- `uv run python tests\test_gridsim.py` passed, 7 tests.
+- `uv run python tests\test_grid_nautilus_manual_verifier.py` passed.
+- `bash ./gridsim.sh -f smoke_long_grid.toml` returned `bot_id 9`.
+- `bash ./gridsim.sh run 9` passed and wrote
+  `workspace/research/gridsim/results/bot_9/bot_9.html`.
+- `bash ./gridsim.sh run 8` passed and wrote:
+  `workspace/research/gridsim/results/bot_8/bot_8.html`.
+- Bot 8 stats after rerun:
+  `positions=10`, `orders=29`, `fills=20`, `net_pnl=41.19835106`.
+- Playwright screenshot refreshed at:
+  `workspace/research/gridsim/results/bot_8/playwright/report_full.png`.
+- Visual screenshot check: report is readable, chart is nonblank, y-axis is no
+  longer flat, equity/volume panels render, and executor table/filter align.
+- Artifact check: `bot_8/` contains `bot_8.html`, `bot_8.db`,
+  `bot_8.config.toml`, `bot_8.json`, and `playwright/`.
+- DB check on copied `bot_8.db` succeeded; it is a full copy of
+  `workspace/db/research.db` for inspection and includes prior research runs.
+- `git diff --check` produced only line-ending warnings.
 
 ## Next Action
 
-- Decide whether to commit the staged/source changes and whether to keep or
-  delete the generated smoke result folders.
+- Continue GridSim research from the cleaned root-runner layout. If the shared
+  `GridExecutorConfig.reserve_pct` change is accepted, migrate that small
+  common patch to `main` early so other branches can use the same grid math.

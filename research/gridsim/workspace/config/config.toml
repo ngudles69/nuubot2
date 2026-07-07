@@ -1,5 +1,0 @@
-[workspace]
-db = "../../../workspace/db/research.db"
-results = "../../../workspace/research/gridsim/results"
-templates = "../../../workspace/research/gridsim/templates"
-logs = "../../../workspace/research/gridsim/logs"

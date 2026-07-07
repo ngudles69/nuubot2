@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from gridsim.chart_items import bucket_index, chart_time, marker_item
-from gridsim.config import BotConfig
-from gridsim.grid import GridPlan
+from nuubot.executors.grid.grid import GridPlan
+
+from ..chart_items import bucket_index, chart_time, marker_item
+from ..config import BotConfig
 
 
 def chart_display(config: BotConfig, plan: GridPlan, quote_ts: list[int]) -> list[dict[str, Any]]:

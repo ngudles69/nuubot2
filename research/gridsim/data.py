@@ -7,7 +7,7 @@ import struct
 
 import duckdb
 
-from gridsim.config import Event
+from .config import Event
 
 
 @dataclass(frozen=True, slots=True)

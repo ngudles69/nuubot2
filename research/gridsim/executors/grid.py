@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from gridsim.chart_items import box_points, bucket_index, chart_time, line_item, marker_item
-from gridsim.runner import RunOutput
+from ..chart_items import box_points, bucket_index, chart_time, line_item, marker_item
+from ..runner import RunOutput
 
 
 def chart_display(output: RunOutput, quote_ts: list[int]) -> list[dict[str, Any]]:

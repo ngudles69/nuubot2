@@ -3,25 +3,29 @@ from __future__ import annotations
 from contextlib import closing
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
-from gridsim.account import Account
-from gridsim.botmanager import BotManager
-from gridsim.chart import aggregate_rows, chart_display, chart_payload, quote_rows
-from gridsim.config import load_bot_config
-from gridsim.executors.grid import chart_display as grid_chart_display
-from gridsim.grid import GridConfig, build_grid
-from gridsim.runner import ManualGridRunner
-from gridsim.signalers.manual import chart_display as manual_signaler_chart_display
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig
+
+from research.gridsim.account import Account
+from research.gridsim.botmanager import BotManager
+from research.gridsim.chart import aggregate_rows, chart_display, chart_payload, quote_rows
+from research.gridsim.config import load_bot_config
+from research.gridsim.executors.grid import chart_display as grid_chart_display
+from research.gridsim.runner import ManualGridRunner
+from research.gridsim.signalers.manual import chart_display as manual_signaler_chart_display
 
 
 class GridSimTests(unittest.TestCase):
     def test_grid_math(self) -> None:
-        plan = build_grid(GridConfig("long", 100, 1000, 5, 3, 5))
+        plan = GridExecutor(GridExecutorConfig(1000, 5, 3, 5, reserve_pct=5)).start_plan("long", 100)
         self.assertEqual(tuple(round(level, 8) for level in plan.levels), (97, 99, 101, 103, 105))
         self.assertEqual(plan.current_level, 1)
-        self.assertAlmostEqual(plan.per_level_notional, 333.33333333)
+        self.assertAlmostEqual(plan.per_level_notional, 316.66666667)
 
     def test_account_rejects_overallocation(self) -> None:
         account = Account("test", 100, 0.05, 0.05)
@@ -29,13 +33,13 @@ class GridSimTests(unittest.TestCase):
             account.reserve(101)
 
     def test_runner_replaces_entry_after_grid_exit(self) -> None:
-        config = load_bot_config(Path("workspace/templates/btc_long_grid_demo.toml"))
+        config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         output = ManualGridRunner(config).run()
         sides = [fill.side for fill in output.ledger.fills if ":level:2:" in fill.position_id]
         self.assertEqual(sides, ["buy", "sell", "buy", "sell"])
 
     def test_chart_display_ownership_split(self) -> None:
-        config = load_bot_config(Path("workspace/templates/btc_long_grid_demo.toml"))
+        config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         output = ManualGridRunner(config).run()
         quote_ts = [row["ts"] for row in quote_rows(output)]
         signaler_items = manual_signaler_chart_display(output.config, output.plan, quote_ts)
@@ -51,29 +55,46 @@ class GridSimTests(unittest.TestCase):
             db = root / "workspace/db/gridsim.db"
             results = root / "workspace/results"
             manager = BotManager(db, results)
-            bot_id = manager.create("workspace/templates/btc_long_grid_demo.toml")
+            bot_id = manager.create("workspace/research/gridsim/templates/smoke_long_grid.toml")
             result = manager.run(bot_id, ["run", str(bot_id)])
             run_dir = Path(result["run_dir"])
-            self.assertTrue((run_dir / "result.json").exists())
-            self.assertTrue((run_dir / "orders.jsonl").exists())
-            self.assertTrue((run_dir / "fills.jsonl").exists())
-            self.assertTrue((run_dir / "positions.jsonl").exists())
-            report_path = run_dir / f"report_{run_dir.name}.html"
-            self.assertEqual(list(run_dir.glob("report*.html")), [report_path])
-            payload = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(run_dir.name, "bot_1")
+            report_path = run_dir / "bot_1.html"
+            json_path = run_dir / "bot_1.json"
+            config_path = run_dir / "bot_1.config.toml"
+            db_path = run_dir / "bot_1.db"
+            self.assertEqual({path.name for path in run_dir.iterdir()}, {"bot_1.html", "bot_1.json", "bot_1.config.toml", "bot_1.db"})
+            self.assertTrue(report_path.exists())
+            self.assertTrue(json_path.exists())
+            self.assertTrue(config_path.exists())
+            self.assertTrue(db_path.exists())
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["report_file"], "bot_1.html")
+            self.assertEqual(payload["json_file"], "bot_1.json")
+            self.assertEqual(payload["config_file"], "bot_1.config.toml")
+            self.assertEqual(payload["db_file"], "bot_1.db")
             self.assertIn("chart_display", payload)
             self.assertEqual([panel["name"] for panel in payload["chart"]["panels"]], ["gridbot", "bot2"])
+            self.assertEqual(len(payload["chart"]["volumes"]), len(payload["chart"]["ohlcv"]))
+            self.assertEqual(len(payload["chart"]["bots"]["gridbot"]["equity"]), len(payload["chart"]["ohlcv"]))
+            self.assertEqual(len(payload["chart"]["bots"]["bot2"]["equity"]), len(payload["chart"]["ohlcv"]))
             self.assertLess(payload["chart"]["price_axis"]["min"], payload["chart"]["price_axis"]["max"])
             self.assertGreater(len(payload["chart"]["bots"]["gridbot"]["chart_display"]), 0)
             report = report_path.read_text(encoding="utf-8")
             self.assertIn("echarts.min.js", report)
             self.assertIn('font: 300 13px "Segoe UI", Arial, sans-serif', report)
-            self.assertIn("Report: #1 - Research Manual Gridbot BTCUSDT demo to demo", report)
-            self.assertIn("<h2>Summary</h2>", report)
-            self.assertIn("<h2>Chart</h2>", report)
+            self.assertIn("Report: #1 - Research Manual Gridbot BTCUSDT smoke to smoke", report)
+            self.assertIn('<section class="summary-row">', report)
+            self.assertIn('<div class="summary-title">Performance</div>', report)
+            self.assertIn('<div class="summary-title">Drawdown</div>', report)
             self.assertIn("Expand All", report)
             self.assertIn("Collapse All", report)
+            self.assertIn("Equity", report)
+            self.assertIn("Volume", report)
+            self.assertIn("priceHeight = 375", report)
             self.assertIn("Executor Table", report)
+            self.assertIn('class="table-heading"><h2>Executor Table</h2><input class="table-filter"', report)
+            self.assertIn('<th class="num" data-sort="1">Starting Price</th>', report)
             self.assertIn("Configuration", report)
             self.assertIn("Grid Levels", report)
             self.assertIn("Boundary Loss", report)
@@ -82,9 +103,17 @@ class GridSimTests(unittest.TestCase):
             self.assertIn("<h3>Fills</h3>", report)
             self.assertIn("table-filter", report)
             self.assertIn("data-sort", report)
+            self.assertRegex(report, r'<td class="num"><span class="negative">-\d+\.\d{2}</span></td>')
+            self.assertIn('<th class="text" data-sort="1">Key</th>', report)
+            self.assertIn('<th class="num" data-sort="1">Allocated Investment</th>', report)
+            self.assertIn('<th class="num" data-sort="1">Sz</th>', report)
+            self.assertIn('<th class="num" data-sort="1">Buy Price</th>', report)
+            self.assertIn('<tr><td class="center">4</td><td class="num">na</td>', report)
+            self.assertIn('<tr><td class="center">0</td><td class="num">na</td>', report)
             self.assertIn('xAxisIndex: "all"', report)
-            self.assertIn("min: c.price_axis", report)
-            self.assertIn("max: c.price_axis", report)
+            self.assertIn("scale: true", report)
+            self.assertNotIn("min: c.price_axis", report)
+            self.assertNotIn("max: c.price_axis", report)
             self.assertIn("dataZoom", report)
             self.assertEqual(manager.get(bot_id)["status"], "complete")
             with closing(manager.connect()) as con:
@@ -94,9 +123,11 @@ class GridSimTests(unittest.TestCase):
                 self.assertGreater(con.execute("select count(*) from positions").fetchone()[0], 0)
 
     def test_chart_payload_uses_one_price_axis_for_panels(self) -> None:
-        config = load_bot_config(Path("workspace/templates/btc_long_grid_demo.toml"))
+        config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         payload = chart_payload(ManualGridRunner(config).run())
         self.assertEqual(len(payload["panels"]), 2)
+        self.assertEqual(len(payload["bots"]["gridbot"]["equity"]), len(payload["ohlcv"]))
+        self.assertEqual(len(payload["bots"]["bot2"]["equity"]), len(payload["ohlcv"]))
         self.assertLess(payload["price_axis"]["min"], 97)
         self.assertGreater(payload["price_axis"]["max"], 105)
 

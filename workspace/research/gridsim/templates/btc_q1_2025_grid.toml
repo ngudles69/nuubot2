@@ -4,9 +4,18 @@ symbol = "BTCUSDT"
 start = "2025-01-01"
 end = "2025-03-31"
 
+[signaler]
+signal_kind = "manual"
+
+[risk]
+risk_kind = "research"
+
+[executor]
+executor_kind = "grid"
+
 [data]
 source = "nautilus_quotes"
-data_root = "D:\\workspace\\data"
+data_root = "C:\\workspace\\data"
 timeframe = "1m"
 
 [account]
@@ -20,7 +29,8 @@ slippage_pct = 0.03
 [grid]
 side = "long"
 entry_price = 93615.61
-investment = 1000
+investment = 2000
 upper_pct = 5
 lower_pct = 3
 levels = 11
+reserve_pct = 5

@@ -6,8 +6,7 @@ from pathlib import Path
 from typing import Any
 import tomllib
 
-from gridsim.account import Account
-from gridsim.grid import GridConfig
+from .account import Account
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +32,17 @@ class Event:
     ask: float = 0.0
     side: str = ""
     signal_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class GridConfig:
+    side: str
+    entry_price: float
+    investment: float
+    upper_pct: float
+    lower_pct: float
+    levels: int
+    reserve_pct: float = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +85,13 @@ def load_bot_config(path: Path) -> BotConfig:
         upper_pct=require_number(grid, "upper_pct"),
         lower_pct=require_number(grid, "lower_pct"),
         levels=require_int(grid, "levels"),
+        reserve_pct=float(grid.get("reserve_pct", 5.0)),
     )
     data_config = parse_data(data) if data is not None else None
     if isinstance(events, list) and events:
         loaded_events = tuple(parse_event(row, index) for index, row in enumerate(events))
     elif data_config is not None:
-        from gridsim.data import load_events
+        from .data import load_events
 
         loaded_events = load_events(symbol, require_text(general, "start"), require_text(general, "end"), grid_config.side, data_config)
     else:
@@ -122,7 +133,7 @@ def parse_event(row: Any, index: int) -> Event:
 def parse_data(row: Any) -> Any:
     if not isinstance(row, dict):
         raise RuntimeError("[data] must be a table")
-    from gridsim.data import DataConfig
+    from .data import DataConfig
 
     return DataConfig(
         source=require_text(row, "source"),

@@ -11,6 +11,7 @@ class GridExecutorConfig:
     upper_pct: float
     lower_pct: float
     levels: int
+    reserve_pct: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,8 @@ class GridExecutor:
             raise RuntimeError("grid lower_pct must be > 0")
         if config.levels < 3:
             raise RuntimeError("grid levels must be >= 3")
+        if config.reserve_pct < 0 or config.reserve_pct >= 100:
+            raise RuntimeError("grid reserve_pct must be >= 0 and < 100")
         self.config = config
 
     def start_plan(self, side: str, entry_price: float) -> GridPlan:
@@ -53,5 +56,5 @@ class GridExecutor:
             lower=lower,
             levels=levels,
             current_level=current_level,
-            per_level_notional=self.config.investment / (self.config.levels - 2),
+            per_level_notional=self.config.investment * (1 - self.config.reserve_pct / 100) / (self.config.levels - 2),
         )

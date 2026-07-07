@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from gridsim.chart_items import chart_time
-from gridsim.executors.grid import chart_display as grid_chart_display
-from gridsim.runner import RunOutput
-from gridsim.signalers.manual import chart_display as manual_signaler_chart_display
+from .chart_items import chart_time
+from .executors.grid import chart_display as grid_chart_display
+from .runner import RunOutput
+from .signalers.manual import chart_display as manual_signaler_chart_display
 
 
 def chart_payload(output: RunOutput) -> dict[str, Any]:
@@ -16,6 +16,7 @@ def chart_payload(output: RunOutput) -> dict[str, Any]:
         "categories": [row["time"] for row in rows],
         "ohlcv": rows,
         "candles": [[row["open"], row["close"], row["low"], row["high"]] for row in rows],
+        "volumes": [row["volume"] for row in rows],
         "price_axis": price_axis(rows, display),
         "panels": [
             {"name": "gridbot", "title": f"GridBot {output.plan.side}", "bot": "gridbot"},
@@ -27,12 +28,14 @@ def chart_payload(output: RunOutput) -> dict[str, Any]:
                 "orders": [order.to_row() for order in output.ledger.orders],
                 "fills": [fill.to_row() for fill in output.ledger.fills],
                 "chart_display": display,
+                "equity": equity_series(rows, output.config.account.starting_equity, output.ledger.fills),
             },
             "bot2": {
                 "positions": [],
                 "orders": [],
                 "fills": [],
                 "chart_display": [],
+                "equity": equity_series(rows, output.config.account.starting_equity, []),
             },
         },
     }
@@ -67,7 +70,7 @@ def quote_rows(output: RunOutput) -> list[dict[str, Any]]:
                 "high": round(max(open_price, close_price, quote.bid, quote.ask), 8),
                 "low": round(min(open_price, close_price, quote.bid, quote.ask), 8),
                 "close": round(close_price, 8),
-                "volume": 0.0,
+                "volume": 1.0,
                 "bid": quote.bid,
                 "ask": quote.ask,
             }
@@ -101,6 +104,28 @@ def aggregate_rows(rows: list[dict[str, Any]], bucket_ms: int) -> list[dict[str,
         current["bid"] = row["bid"]
         current["ask"] = row["ask"]
     return list(buckets.values())
+
+
+def equity_series(rows: list[dict[str, Any]], starting_equity: float, fills: list[Any]) -> list[float]:
+    ordered = sorted(fills, key=lambda fill: fill.ts)
+    states: dict[str, list[float]] = {}
+    equity = []
+    fill_index = 0
+    for row in rows:
+        while fill_index < len(ordered) and ordered[fill_index].ts <= int(row["ts"]):
+            fill = ordered[fill_index]
+            qty, cash = states.setdefault(fill.position_id, [0.0, 0.0])
+            if fill.side == "buy":
+                qty += fill.qty
+                cash -= fill.qty * fill.price + fill.fee
+            else:
+                qty -= fill.qty
+                cash += fill.qty * fill.price - fill.fee
+            states[fill.position_id] = [qty, cash]
+            fill_index += 1
+        pnl = sum(cash + qty * float(row["close"]) for qty, cash in states.values())
+        equity.append(round(starting_equity + pnl, 8))
+    return equity
 
 
 def chart_settings() -> dict[str, Any]:

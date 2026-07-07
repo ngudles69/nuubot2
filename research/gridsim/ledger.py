@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from gridsim.account import Account
-from gridsim.fill import Fill
-from gridsim.order import Order
-from gridsim.position import Position
+from .account import Account
+from .fill import Fill
+from .order import Order
+from .position import Position
 
 
 @dataclass(slots=True)

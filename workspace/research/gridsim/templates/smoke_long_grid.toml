@@ -19,6 +19,7 @@ investment = 1000
 upper_pct = 5
 lower_pct = 3
 levels = 5
+reserve_pct = 5
 
 [[events]]
 kind = "signal"
