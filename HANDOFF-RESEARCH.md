@@ -72,6 +72,9 @@ workspace/research/gridsim/bot_<id>/
 - Volume panels use real Binance kline parquet volume from
   `C:\workspace\data\parquet\<SYMBOL>\1s\` when available. Quote-row counts
   are not used as fake volume.
+- Chart generation fails loudly when generated OHLC is impossible or outside
+  source quote ranges. Do not clamp/filter/smooth bad values; fix the source
+  data or calculation.
 - Executor 2 is live. It is the opposite-side grid, starts from the same signal
   as Executor 1, and stops on the same primary boundary/run-end timestamp.
 - Bot 8 now uses the EMA-cross signaler (`fast = 9`, `slow = 21`). Executor 1

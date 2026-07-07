@@ -13,7 +13,7 @@ from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig
 
 from research.gridsim.account import Account
 from research.gridsim.botmanager import BotManager
-from research.gridsim.chart import aggregate_rows, chart_display, chart_payload, quote_rows
+from research.gridsim.chart import aggregate_rows, chart_display, chart_payload, quote_rows, validate_ohlc_rows
 from research.gridsim.config import BotConfig, Event, GridConfig, SignalerConfig, load_bot_config
 from research.gridsim.executors.grid import chart_display as grid_chart_display
 from research.gridsim.runner import ManualGridRunner
@@ -216,6 +216,13 @@ class GridSimTests(unittest.TestCase):
         self.assertEqual(aggregate_rows(rows, 10)[0]["low"], 98)
         self.assertEqual(aggregate_rows(rows, 10)[0]["close"], 105)
         self.assertEqual(aggregate_rows(rows, 10)[0]["volume"], 5)
+
+    def test_chart_validation_rejects_impossible_ohlc(self) -> None:
+        rows = [{"time": "t1", "open": 100.0, "high": 101.0, "low": 0.00000001, "close": 100.5}]
+        quotes = [Event("quote", 1, bid=99.0, ask=101.0)]
+
+        with self.assertRaisesRegex(RuntimeError, "outside source quote range"):
+            validate_ohlc_rows(rows, quotes)
 
 
 if __name__ == "__main__":

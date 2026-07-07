@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any
 
 from nuubot.core.chart_settings import chart_settings as shared_chart_settings
@@ -66,7 +67,8 @@ def price_axis(rows: list[dict[str, Any]], display: list[dict[str, object]]) -> 
 def quote_rows(output: RunOutput) -> list[dict[str, Any]]:
     rows = []
     previous_mid: float | None = None
-    for quote in sorted((event for event in output.config.events if event.kind == "quote"), key=lambda event: event.ts):
+    quotes = sorted((event for event in output.config.events if event.kind == "quote"), key=lambda event: event.ts)
+    for quote in quotes:
         mid = (quote.bid + quote.ask) / 2
         open_price = previous_mid if previous_mid is not None else mid
         close_price = mid
@@ -86,7 +88,31 @@ def quote_rows(output: RunOutput) -> list[dict[str, Any]]:
         previous_mid = mid
     bucket_ms = 3_600_000 if len(rows) > 5_000 else 0
     rows = aggregate_rows(rows, bucket_ms) if bucket_ms else rows
+    validate_ohlc_rows(rows, quotes)
     return attach_real_volume(output, rows, bucket_ms)
+
+
+def validate_ohlc_rows(rows: list[dict[str, Any]], quotes: list[Any]) -> None:
+    if not rows or not quotes:
+        return
+    quote_prices = [float(value) for quote in quotes for value in (quote.bid, quote.ask)]
+    quote_min = min(quote_prices)
+    quote_max = max(quote_prices)
+    for row in rows:
+        values = {key: float(row[key]) for key in ("open", "high", "low", "close")}
+        if any(not isfinite(value) or value <= 0 for value in values.values()):
+            raise RuntimeError(f"invalid chart OHLC at {row['time']}: {values}")
+        if (
+            values["low"] > values["high"]
+            or not values["low"] <= values["open"] <= values["high"]
+            or not values["low"] <= values["close"] <= values["high"]
+        ):
+            raise RuntimeError(f"inconsistent chart OHLC at {row['time']}: {values}")
+        if values["low"] < quote_min or values["high"] > quote_max:
+            raise RuntimeError(
+                f"chart OHLC outside source quote range at {row['time']}: "
+                f"{values}, quote_min={quote_min}, quote_max={quote_max}"
+            )
 
 
 def attach_real_volume(output: RunOutput, rows: list[dict[str, Any]], bucket_ms: int) -> list[dict[str, Any]]:

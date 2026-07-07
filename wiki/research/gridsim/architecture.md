@@ -405,6 +405,8 @@ Use the `nuubot2` chart model:
 - Apache ECharts is the first renderer. It draws candles, boxes, level lines, fill markers, crosshair, and linked zoom.
 - chart colors and primitive style defaults come from
   `nuubot.core.chart_settings`, matching the main `nuubot2` report.
+- chart generation validates generated OHLC against source quote ranges and
+  raises on impossible values. It does not repair, clamp, or hide bad data.
 
 Current first report model shape:
 

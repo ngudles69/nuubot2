@@ -236,6 +236,8 @@ Chart display should follow the `nuubot2` concept:
 - Chart owns baseline candlesticks, volume, axes, crosshair, and readout.
 - Signalers, executors, and risk modules return display items.
 - Display items are primitive `line`, `marker`, and `box` data.
+- Report generation must fail loudly on impossible generated chart data. Do not
+  clamp, filter, smooth, or silently replace bad OHLC values.
 - The frontend draws those primitives without knowing the internal bot logic.
 - Apache ECharts is the first report renderer, matching the `nuubot2` proof report.
 - Multi-leg runs must render synchronized subcharts with a shared x-axis and zoom.
