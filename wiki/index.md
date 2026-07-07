@@ -19,6 +19,7 @@ Keep it current. If the project direction, confirmed requirement, or guiding con
 - [Nautilus Proof](nautilus_proof.md): installed Nautilus proof, BTC Parquet backtest, exported rows, timings, and ECharts report.
 - [Nautilus And Nuubot State Mapping](nautilus_nuubot_mapping.md): comparison of sweeps, botruns, positions, orders, fills, persistence, and stats.
 - [Reference Summary](reference-summary.md): feature-level lessons from the old reference projects.
+- [GridSim Research](research/gridsim/index.md): grid-bot simulator/analyzer research objective, copied prototype, and useful integration ideas.
 
 ## Current Rule
 

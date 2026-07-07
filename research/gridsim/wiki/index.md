@@ -26,18 +26,17 @@ This wiki is the copied prototype map for `D:\rust\gridsim`.
 
 The repo now has the first manual long-grid simulator slice:
 
-- `./gridsim.sh create btc_long_grid_demo.toml`
+- `./gridsim.sh -f btc_long_grid_demo.toml`
 - `./gridsim.sh run 1`
-- `./gridsim.sh create btc_q1_2025_grid.toml`
+- `./gridsim.sh -f btc_q1_2025_grid.toml`
 - `./gridsim.sh run 5`
-- SQLite DB: `workspace/db/gridsim.db`
-- First template: `workspace/templates/btc_long_grid_demo.toml`
-- Larger-window template: `workspace/templates/btc_q1_2025_grid.toml`
-- Report: `workspace/results/<run>/report.html` uses Apache ECharts with two synchronized candlestick subcharts and component-owned `chart_display` overlays.
-- Current larger-window proof: `workspace/results/bot_5_btcusdt_2025-01-01_2025-03-31/report_gridbot.html`.
+- SQLite DB: `workspace/db/research.db`
+- Templates: `workspace/research/gridsim/templates/`
+- Reports: `workspace/research/gridsim/results/<run>/report_<run>.html` uses Apache ECharts with two synchronized candlestick subcharts and component-owned `chart_display` overlays.
+- Current larger-window proof: `workspace/research/gridsim/results/bot_5_btcusdt_2025-01-01_2025-03-31/report_bot_5_btcusdt_2025-01-01_2025-03-31.html`.
 - Current chart-display owners: `gridsim/signalers/manual.py` for signal markers and `gridsim/executors/grid.py` for grid boxes, levels, and fill markers.
 
-In the `nuubot2` research snapshot, generated runtime outputs are intentionally excluded. Rerun the commands above from `research/gridsim` to recreate `workspace/db/**` and `workspace/results/**`.
+In the `nuubot2` research snapshot, generated bot run outputs are intentionally excluded. Rerun the commands above from the repo root to recreate `workspace/db/research.db` and `workspace/research/gridsim/results/**`.
 
 When code is added, every runnable slice must document:
 

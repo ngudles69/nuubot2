@@ -168,6 +168,7 @@ workspace/data/*
 workspace/db/
 workspace/logs/
 workspace/results/
+workspace/research/*/results/bot_*/
 workspace/tmp/
 workspace/output/
 

@@ -48,7 +48,7 @@ chart box / grid edits
 - `Executor`: owns trade behavior, orders, fills, and executor chart display.
 - `Risk`: owns drawdown, liquidation, kill band, and pause/exit decisions.
 - `chart_display`: flat primitive display items emitted by components and drawn by the chart.
-- `workspace/results/<run_id>/`: persistent result evidence.
+- `workspace/research/gridsim/results/<run_id>/`: persistent result evidence.
 
 First simulator can use these names without building a deep framework.
 
@@ -58,7 +58,7 @@ Start with the fewest files that can run and be audited:
 
 ```text
 gridsim/
-  botmanager.py  # create/list/get/run bot rows in workspace/db/gridsim.db
+  botmanager.py  # create/list/get/run bot rows in workspace/db/research.db
   config.py      # load and validate run config
   data.py        # DuckDB parquet loaders for prepared market data
   grid.py        # grid level math and cycle rules
@@ -223,8 +223,8 @@ Current first persistence:
 
 - `result.json` for config, stats, timings, and summary rows.
 - `orders.jsonl`, `fills.jsonl`, and `positions.jsonl` in the result folder.
-- `workspace/db/gridsim.db` stores `bot`, `ledgers`, `orders`, `fills`, and `positions` tables.
-- The DB has no migrations. If the research schema changes, delete `workspace/db/gridsim.db` and recreate it.
+- `workspace/db/research.db` stores `bot`, `ledgers`, `orders`, `fills`, and `positions` tables.
+- The DB has no migrations. If the research schema changes, delete `workspace/db/research.db` and recreate it.
 
 ## Executors
 
@@ -414,14 +414,13 @@ ECharts is already proven in `nuubot2` reports. Use it first unless a real block
 Every run writes a result folder:
 
 ```text
-workspace/results/<run_id>/
+workspace/research/gridsim/results/<run_id>/
   config.toml
   result.json
   orders.jsonl
   fills.jsonl
   positions.jsonl
-  report.html
-  report_gridbot.html
+  report_<run_id>.html
 ```
 
 `result.json` must include:
@@ -441,16 +440,17 @@ workspace/results/<run_id>/
 - timing seconds;
 - version of the result schema.
 
-The rerun command should be copied into `result.json` and visible in `report.html`.
+The rerun command should be copied into `result.json` and visible in the run's
+single `report_<run_id>.html` file.
 
 Current larger-window proof:
 
 ```powershell
-./gridsim.sh create btc_q1_2025_grid.toml
+./gridsim.sh -f btc_q1_2025_grid.toml
 ./gridsim.sh run 5
 ```
 
-This writes `workspace/results/bot_5_btcusdt_2025-01-01_2025-03-31/` with 1m quote replay and hourly report candles.
+This writes `workspace/research/gridsim/results/bot_5_btcusdt_2025-01-01_2025-03-31/` with 1m quote replay and hourly report candles.
 
 ## CLI Shape
 
@@ -459,13 +459,13 @@ Keep one obvious command per slice.
 Initial commands:
 
 ```powershell
-./gridsim.sh create btc_long_grid_demo.toml
+./gridsim.sh -f btc_long_grid_demo.toml
 ./gridsim.sh run 1
 ./gridsim.sh get 1
 ./gridsim.sh list
 ```
 
-Plain template names resolve under `workspace/templates/`.
+Plain template names resolve under `workspace/research/gridsim/templates/` when using the repo-root `./gridsim.sh`.
 
 ## Development Gates
 
@@ -487,7 +487,7 @@ Do not start a later gate if the earlier result cannot be rerun.
 - Update `wiki/requirements.md` when user intent, scope, scenarios, or acceptance changes.
 - Update `wiki/architecture.md` when module ownership, data flow, result layout, or command shape changes.
 - Add a short result note or report link when a proof run becomes canonical.
-- Keep generated reports under `workspace/results/`, not in `wiki/`.
+- Keep generated reports under `workspace/research/gridsim/results/`, not in `wiki/`.
 - Do not let screenshots or transcript interpretation remain only in chat.
 
 ## Known Open Design Choices

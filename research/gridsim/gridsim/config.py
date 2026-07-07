@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
 import tomllib
@@ -10,10 +11,18 @@ from gridsim.grid import GridConfig
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE = ROOT / "workspace"
-TEMPLATE_DIR = WORKSPACE / "templates"
-DB_PATH = WORKSPACE / "db" / "gridsim.db"
-RESULT_ROOT = WORKSPACE / "results"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WORKSPACE = REPO_ROOT / "workspace"
+
+
+def env_path(name: str, default: Path) -> Path:
+    value = os.environ.get(name)
+    return Path(value).resolve() if value else default
+
+
+TEMPLATE_DIR = env_path("GRIDSIM_TEMPLATE_DIR", WORKSPACE / "research" / "gridsim" / "templates")
+DB_PATH = env_path("GRIDSIM_DB_PATH", WORKSPACE / "db" / "research.db")
+RESULT_ROOT = env_path("GRIDSIM_RESULT_ROOT", WORKSPACE / "research" / "gridsim" / "results")
 
 
 @dataclass(frozen=True, slots=True)

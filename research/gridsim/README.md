@@ -10,18 +10,18 @@ Copied content should stay source-like:
 - prototype tests;
 - templates and config examples;
 - research docs and transcript;
-- prototype `pyproject.toml`, `uv.lock`, and `gridsim.sh`.
+- prototype `pyproject.toml` and `uv.lock`.
 
 Screenshots were moved to the temporary repo-root `ss/` folder. The copied GridSim images are `ss17.jpg` through `ss26.jpg` there.
 
-Excluded content:
+Excluded prototype-local content:
 
-- `workspace/results/**`;
-- `workspace/db/**`;
-- `workspace/logs/**`;
-- `workspace/tmp/**`;
+- `research/gridsim/workspace/results/**`;
+- `research/gridsim/workspace/db/**`;
+- `research/gridsim/workspace/logs/**`;
+- `research/gridsim/workspace/tmp/**`;
 - `.venv/**`;
 - `__pycache__/**`;
 - `*.pyc`.
 
-The durable explanation is in `wiki/research/gridsim.md`.
+The durable explanation is in `wiki/research/gridsim/index.md`.

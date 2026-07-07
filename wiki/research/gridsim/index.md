@@ -8,8 +8,8 @@ This research exists because GridSim and `nuubot2` now share the same direction:
 - account, ledger, position, order, and fill accounting;
 - signaler-owned and executor-owned `chart_display` primitives;
 - Apache ECharts reports with synchronized candlestick subcharts;
-- result folders under `workspace/results`;
-- templates under `workspace/templates`;
+- research result snapshots under `workspace/research/gridsim/results`;
+- research templates under `workspace/research/gridsim/templates`;
 - prepared quote parquet as a replay source.
 
 The copied prototype lives under:
@@ -17,6 +17,37 @@ The copied prototype lives under:
 ```text
 research/gridsim/
 ```
+
+Tracked proof artifacts for this research live under:
+
+```text
+workspace/research/gridsim/
+```
+
+Root command:
+
+```powershell
+./gridsim.sh -f smoke_long_grid.toml
+./gridsim.sh run 1
+```
+
+When run through the root command, GridSim uses:
+
+- templates: `workspace/research/gridsim/templates/`
+- results: `workspace/research/gridsim/results/`
+- DB: `workspace/db/research.db`
+
+Each run writes one report file, `report_<run_id>.html`. The report layout is:
+
+- report title with run id, risk, signaler, executor, symbol, window, and duration;
+- one-row summary card;
+- ECharts chart;
+- expandable executor table;
+- nested configuration, grid levels, positions, orders, and fills tables.
+
+Every report table is filterable and sortable. Rows with nested content use a
+first-column chevron. Report typography should stay light, with heavier weight
+reserved only for values that need quick scanning.
 
 Use it as a reference snapshot, not as production code. The current production path remains the normal `nuubot2` package layout under `nuubot/**`.
 
@@ -27,7 +58,7 @@ Copied screenshots are temporary and live in the repo-root `ss/` folder as `ss17
 The standalone prototype proved:
 
 ```powershell
-./gridsim.sh create btc_q1_2025_grid.toml
+./gridsim.sh -f btc_q1_2025_grid.toml
 ./gridsim.sh run 5
 ```
 
@@ -38,7 +69,7 @@ It generated a Q1 2025 BTCUSDT report with:
 - shared x-axis and shared y-axis min/max;
 - top panel decorated by the grid executor;
 - second panel reserved for the next executor or hedge leg;
-- `report.html` and `report_gridbot.html`.
+- one `report_<run_id>.html` file.
 
 ## Integration Intent
 

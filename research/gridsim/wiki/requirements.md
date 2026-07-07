@@ -334,7 +334,7 @@ Every implemented stage must have:
 - one command to run;
 - one command to rerun the same config;
 - a checked-in example config;
-- a result folder under `workspace/results/`;
+- a result folder under `workspace/research/gridsim/results/`;
 - `result.json` with config, data root, source files, market window, stats, and timings;
 - a chart/report artifact when visualization exists;
 - enough order/fill/position rows to manually audit PnL;
