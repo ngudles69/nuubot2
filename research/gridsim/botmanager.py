@@ -108,8 +108,14 @@ class BotManager:
                 """,
                 (config.name, str(path), json.dumps(config.raw, sort_keys=True, separators=(",", ":")), now, now),
             )
+            bot_id = int(cur.lastrowid)
+            run_dir = self.result_root / run_dir_name(bot_id)
+            active_config = run_dir / "config.toml"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, active_config)
+            con.execute("update bot set template_path = ? where bot_id = ?", (str(active_config), bot_id))
             con.commit()
-            return int(cur.lastrowid)
+            return bot_id
 
     def run(self, bot_id: int, argv: list[str]) -> dict[str, Any]:
         self.init_db()
@@ -120,6 +126,7 @@ class BotManager:
         started = perf_counter()
         try:
             config = load_bot_config(template_path)
+            self.update(bot_id, config_json=json.dumps(config.raw, sort_keys=True, separators=(",", ":")))
             output = ManualGridRunner(config).run()
             run_dir = self.result_root / run_dir_name(bot_id)
             result = write_result(run_dir, template_path, output, ["./gridsim.sh", *argv], perf_counter() - started)

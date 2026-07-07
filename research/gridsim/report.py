@@ -14,11 +14,13 @@ from .runner import RunOutput
 def write_result(run_dir: Path, template_path: Path, output: RunOutput, command: list[str], timing_seconds: float) -> dict[str, object]:
     run_dir.mkdir(parents=True, exist_ok=True)
     run_id = run_dir.name
-    config_file = f"{run_id}.config.toml"
+    config_file = "config.toml"
     json_file = f"{run_id}.json"
     report_file = f"{run_id}.html"
     db_file = f"{run_id}.db"
-    shutil.copyfile(template_path, run_dir / config_file)
+    config_path = run_dir / config_file
+    if template_path.resolve() != config_path.resolve():
+        shutil.copyfile(template_path, config_path)
     stats = stats_row(output)
     payload: dict[str, object] = {
         "schema": 1,

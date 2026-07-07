@@ -12,7 +12,7 @@ This research exists because GridSim and `nuubot2` now share the same direction:
 - shared `nuubot.executors.grid` grid math;
 - signaler-owned and executor-owned `chart_display` primitives;
 - Apache ECharts reports with synchronized candlestick subcharts;
-- research result snapshots under `workspace/research/gridsim/results`;
+- research bot folders under `workspace/research/gridsim/bot_<id>/`;
 - research templates under `workspace/research/gridsim/templates`;
 - prepared quote parquet as a replay source.
 
@@ -38,16 +38,18 @@ Root command:
 When run through the root command, GridSim uses:
 
 - templates: `workspace/research/gridsim/templates/`
-- results: `workspace/research/gridsim/results/bot_<id>/`
-- DB: `workspace/db/research.db`
+- bot folders: `workspace/research/gridsim/bot_<id>/`
+- DB: `workspace/research/gridsim/gridsim.db`
 
-Each run writes a compact artifact folder:
+Templates are seed files. `create` copies the seed into the bot folder as the
+active editable config, and later `run` commands read that bot-local copy.
+Each bot keeps its config and artifacts together:
 
 ```text
-workspace/research/gridsim/results/bot_<id>/
+workspace/research/gridsim/bot_<id>/
+  config.toml
   bot_<id>.html
   bot_<id>.db
-  bot_<id>.config.toml
   bot_<id>.json
   playwright/
 ```
@@ -115,8 +117,8 @@ It generated a Q1 2025 BTCUSDT report with:
 - shared x-axis and ECharts y-axis auto-scaling;
 - top panel decorated by the grid executor;
 - second panel reserved for the next executor or hedge leg;
-- one standalone `bot_<id>.html` file plus `bot_<id>.db`,
-  `bot_<id>.config.toml`, and `bot_<id>.json`.
+- one standalone `bot_<id>.html` file plus `config.toml`, `bot_<id>.db`,
+  and `bot_<id>.json`.
 
 ## Integration Intent
 

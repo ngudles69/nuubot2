@@ -48,7 +48,7 @@ chart box / grid edits
 - `Executor`: owns trade behavior, orders, fills, and executor chart display.
 - `Risk`: owns drawdown, liquidation, kill band, and pause/exit decisions.
 - `chart_display`: flat primitive display items emitted by components and drawn by the chart.
-- `workspace/research/gridsim/results/bot_<id>/`: persistent result evidence.
+- `workspace/research/gridsim/bot_<id>/`: persistent config/result evidence.
 
 First simulator can use these names without building a deep framework.
 
@@ -58,7 +58,7 @@ Start with the fewest files that can run and be audited:
 
 ```text
 research/gridsim/
-  botmanager.py  # create/list/get/run bot rows in workspace/db/research.db
+  botmanager.py  # create/list/get/run bot rows in workspace/research/gridsim/gridsim.db
   config.py      # load and validate run config
   data.py        # DuckDB parquet loaders for prepared market data
   account.py     # equity, capital allocation, liquidation state
@@ -230,12 +230,12 @@ Use the `nuutrader6` account/ledger as the behavior reference, but do not port P
 
 Current first persistence:
 
+- `config.toml` as the active editable config copied from the seed template.
 - `bot_<id>.json` for config, stats, timings, chart payload, and summary rows.
-- `bot_<id>.db` copied into the result folder for DB inspection.
-- `bot_<id>.config.toml` for the exact config used.
-- `workspace/db/research.db` stores live `bot`, `ledgers`, `orders`, `fills`,
+- `bot_<id>.db` copied into the bot folder for DB inspection.
+- `workspace/research/gridsim/gridsim.db` stores live `bot`, `ledgers`, `orders`, `fills`,
   and `positions` tables.
-- The DB has no migrations. If the research schema changes, delete `workspace/db/research.db` and recreate it.
+- The DB has no migrations. If the research schema changes, delete `workspace/research/gridsim/gridsim.db` and recreate it.
 
 ## Executors
 
@@ -428,13 +428,15 @@ ECharts is already proven in `nuubot2` reports. Use it first unless a real block
 
 ## Result Layout
 
-Every run writes a result folder:
+Every created bot owns one folder. The template can come from anywhere, but
+`create` copies it into that folder as `config.toml`; later reruns read the
+bot-local config.
 
 ```text
-workspace/research/gridsim/results/bot_<id>/
+workspace/research/gridsim/bot_<id>/
+  config.toml
   bot_<id>.html
   bot_<id>.db
-  bot_<id>.config.toml
   bot_<id>.json
   playwright/
 ```
@@ -466,7 +468,7 @@ Current larger-window proof:
 ./gridsim.sh run 5
 ```
 
-This writes `workspace/research/gridsim/results/bot_8/` with 1m quote replay and hourly report candles.
+This writes `workspace/research/gridsim/bot_8/` with 1m quote replay and hourly report candles.
 
 ## CLI Shape
 
@@ -503,7 +505,7 @@ Do not start a later gate if the earlier result cannot be rerun.
 - Update `wiki/research/gridsim/requirements.md` when user intent, scope, scenarios, or acceptance changes.
 - Update `wiki/research/gridsim/architecture.md` when module ownership, data flow, result layout, or command shape changes.
 - Add a short result note or report link when a proof run becomes canonical.
-- Keep generated reports under `workspace/research/gridsim/results/`, not in `wiki/`.
+- Keep generated reports under `workspace/research/gridsim/bot_<id>/`, not in `wiki/`.
 - Do not let screenshots or transcript interpretation remain only in chat.
 
 ## Known Open Design Choices

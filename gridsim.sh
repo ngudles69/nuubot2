@@ -18,6 +18,6 @@ fi
 
 cd "$root"
 export GRIDSIM_TEMPLATE_DIR="$root/workspace/research/gridsim/templates"
-export GRIDSIM_RESULT_ROOT="$root/workspace/research/gridsim/results"
-export GRIDSIM_DB_PATH="$root/workspace/db/research.db"
+export GRIDSIM_RESULT_ROOT="$root/workspace/research/gridsim"
+export GRIDSIM_DB_PATH="$root/workspace/research/gridsim/gridsim.db"
 exec uv run python -m research.gridsim.gridsim "${args[@]}"

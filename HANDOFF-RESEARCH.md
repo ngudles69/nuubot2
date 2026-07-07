@@ -8,7 +8,7 @@ Last updated: 2026-07-07
 - Current lane: GridSim / grid-bot research.
 - Keep GridSim research under `research/gridsim/**`,
   `wiki/research/gridsim/**`, and `workspace/research/gridsim/**`.
-- Runtime manager DB: `workspace/db/research.db`.
+- Runtime manager DB: `workspace/research/gridsim/gridsim.db`.
 - Root command: `./gridsim.sh`.
 
 ## Decisions
@@ -45,14 +45,16 @@ research/
   - `wiki/research/gridsim/index.md`
   - `wiki/research/gridsim/requirements.md`
   - `wiki/research/gridsim/architecture.md`
-- Templates live in `workspace/research/gridsim/templates/`.
+- Templates live in `workspace/research/gridsim/templates/` as seeds.
+- Active bot configs live beside their artifacts as
+  `workspace/research/gridsim/bot_<id>/config.toml`.
 - Result folders use:
 
 ```text
-workspace/research/gridsim/results/bot_<id>/
+workspace/research/gridsim/bot_<id>/
+  config.toml
   bot_<id>.html
   bot_<id>.db
-  bot_<id>.config.toml
   bot_<id>.json
   playwright/
 ```
@@ -96,6 +98,7 @@ workspace/research/gridsim/results/bot_<id>/
 - `research/gridsim/**`
 - `wiki/index.md`
 - `wiki/research/gridsim/**`
+- `workspace/research/gridsim/.gitignore`
 - `workspace/research/gridsim/templates/**`
 
 ## Proof
@@ -104,23 +107,25 @@ workspace/research/gridsim/results/bot_<id>/
 - `uv run python tests\test_grid_executor.py` passed.
 - `uv run python tests\test_gridsim.py` passed, 8 tests.
 - `uv run python tests\test_grid_nautilus_manual_verifier.py` passed.
-- `bash ./gridsim.sh -f smoke_long_grid.toml` returned `bot_id 9`.
-- `bash ./gridsim.sh run 9` passed and wrote
-  `workspace/research/gridsim/results/bot_9/bot_9.html`.
+- `bash ./gridsim.sh -f smoke_long_grid.toml` returned `bot_id 10` and
+  created `workspace/research/gridsim/bot_10/config.toml`.
+- `bash ./gridsim.sh run 10` passed and wrote
+  `workspace/research/gridsim/bot_10/bot_10.html`.
 - `bash ./gridsim.sh run 8` passed and wrote:
-  `workspace/research/gridsim/results/bot_8/bot_8.html`.
+  `workspace/research/gridsim/bot_8/bot_8.html`.
 - Bot 8 stats after rerun:
   `positions=23`, `orders=64`, `fills=46`, `net_pnl=-25.15654023`.
 - Playwright screenshot refreshed at:
-  `workspace/research/gridsim/results/bot_8/playwright/report_full.png`.
+  `workspace/research/gridsim/bot_8/playwright/report_full.png`.
 - Visual screenshot check: report is readable, chart is nonblank, y-axis is no
   longer flat, MT5-outline candles render, panel labels are `Executor 1` and
   `Executor 2`, Executor 2 overlays/fills render, volume is no longer a
   uniform row-count block, and executor table/filter align.
-- Artifact check: `bot_8/` contains `bot_8.html`, `bot_8.db`,
-  `bot_8.config.toml`, `bot_8.json`, and `playwright/`.
+- Artifact check: `workspace/research/gridsim/bot_8/` contains
+  `config.toml`, `bot_8.html`, `bot_8.db`, `bot_8.json`, and `playwright/`.
 - DB check on copied `bot_8.db` succeeded; it is a full copy of
-  `workspace/db/research.db` for inspection and includes prior research runs.
+  `workspace/research/gridsim/gridsim.db` for inspection and includes prior
+  research runs.
 - `git diff --check` produced only line-ending warnings.
 
 ## Next Action

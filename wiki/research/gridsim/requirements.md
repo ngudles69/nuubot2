@@ -335,7 +335,8 @@ Every implemented stage must have:
 - one command to run;
 - one command to rerun the same config;
 - a checked-in example config;
-- a result folder under `workspace/research/gridsim/results/`;
+- a bot folder under `workspace/research/gridsim/bot_<id>/`;
+- an editable `config.toml` in that bot folder copied from the seed template;
 - `bot_<id>.json` with config, data root, source files, market window, stats, and timings;
 - a chart/report artifact when visualization exists;
 - enough DB order/fill/position rows to manually audit PnL;

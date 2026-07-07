@@ -20,8 +20,8 @@ def env_path(name: str, default: Path) -> Path:
 
 
 TEMPLATE_DIR = env_path("GRIDSIM_TEMPLATE_DIR", WORKSPACE / "research" / "gridsim" / "templates")
-DB_PATH = env_path("GRIDSIM_DB_PATH", WORKSPACE / "db" / "research.db")
-RESULT_ROOT = env_path("GRIDSIM_RESULT_ROOT", WORKSPACE / "research" / "gridsim" / "results")
+DB_PATH = env_path("GRIDSIM_DB_PATH", WORKSPACE / "research" / "gridsim" / "gridsim.db")
+RESULT_ROOT = env_path("GRIDSIM_RESULT_ROOT", WORKSPACE / "research" / "gridsim")
 
 
 @dataclass(frozen=True, slots=True)

@@ -65,8 +65,8 @@ class GridSimTests(unittest.TestCase):
     def test_botmanager_create_and_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            db = root / "workspace/db/gridsim.db"
-            results = root / "workspace/results"
+            db = root / "workspace/research/gridsim/gridsim.db"
+            results = root / "workspace/research/gridsim"
             manager = BotManager(db, results)
             bot_id = manager.create("workspace/research/gridsim/templates/smoke_long_grid.toml")
             result = manager.run(bot_id, ["run", str(bot_id)])
@@ -74,9 +74,9 @@ class GridSimTests(unittest.TestCase):
             self.assertEqual(run_dir.name, "bot_1")
             report_path = run_dir / "bot_1.html"
             json_path = run_dir / "bot_1.json"
-            config_path = run_dir / "bot_1.config.toml"
+            config_path = run_dir / "config.toml"
             db_path = run_dir / "bot_1.db"
-            self.assertEqual({path.name for path in run_dir.iterdir()}, {"bot_1.html", "bot_1.json", "bot_1.config.toml", "bot_1.db"})
+            self.assertEqual({path.name for path in run_dir.iterdir()}, {"bot_1.html", "bot_1.json", "config.toml", "bot_1.db"})
             self.assertTrue(report_path.exists())
             self.assertTrue(json_path.exists())
             self.assertTrue(config_path.exists())
@@ -84,8 +84,9 @@ class GridSimTests(unittest.TestCase):
             payload = json.loads(json_path.read_text(encoding="utf-8"))
             self.assertEqual(payload["report_file"], "bot_1.html")
             self.assertEqual(payload["json_file"], "bot_1.json")
-            self.assertEqual(payload["config_file"], "bot_1.config.toml")
+            self.assertEqual(payload["config_file"], "config.toml")
             self.assertEqual(payload["db_file"], "bot_1.db")
+            self.assertEqual(Path(manager.get(bot_id)["template_path"]), config_path)
             self.assertIn("chart_display", payload)
             self.assertEqual([panel["name"] for panel in payload["chart"]["panels"]], ["gridbot", "bot2"])
             self.assertEqual([panel["title"] for panel in payload["chart"]["panels"]], ["Executor 1", "Executor 2"])
