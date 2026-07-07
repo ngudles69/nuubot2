@@ -10,9 +10,11 @@ This wiki is the copied prototype map for `D:\rust\gridsim`.
 ## Source Material
 
 - `transcripts/kGFLTrLfqmw.txt`: transcript for the GridAlyzer/Gridilizer optimizer.
-- `screenshots/ss1.jpg` to `screenshots/ss7.jpg`: optimizer settings, stats table, forward projection, and descriptive text.
-- `screenshots/ss8.jpg`: drawn grid box over a candlestick chart.
-- `screenshots/ss9.jpg`: long and short grid placement around an entry/anchor price.
+- `D:\rust\nuubot2\ss\ss17.jpg`: original `ss1.jpg`.
+- `D:\rust\nuubot2\ss\ss18.jpg`: original `ss10.jpg`.
+- `D:\rust\nuubot2\ss\ss19.jpg` to `ss24.jpg`: original `ss2.jpg` to `ss7.jpg`.
+- `D:\rust\nuubot2\ss\ss25.jpg`: original `ss8.jpg`, drawn grid box over a candlestick chart.
+- `D:\rust\nuubot2\ss\ss26.jpg`: original `ss9.jpg`, long and short grid placement around an entry/anchor price.
 
 ## Reference Repos
 

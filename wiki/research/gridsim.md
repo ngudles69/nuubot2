@@ -20,6 +20,8 @@ research/gridsim/
 
 Use it as a reference snapshot, not as production code. The current production path remains the normal `nuubot2` package layout under `nuubot/**`.
 
+Copied screenshots are temporary and live in the repo-root `ss/` folder as `ss17.jpg` through `ss26.jpg`.
+
 ## Current Prototype Proof
 
 The standalone prototype proved:

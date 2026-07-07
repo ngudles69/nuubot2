@@ -9,10 +9,10 @@ Copied content should stay source-like:
 - prototype `gridsim/**` package;
 - prototype tests;
 - templates and config examples;
-- research docs, transcript, and screenshots;
+- research docs and transcript;
 - prototype `pyproject.toml`, `uv.lock`, and `gridsim.sh`.
 
-Screenshots live under `screenshots/` in this snapshot because the `nuubot2` root ignore file ignores `ss/`.
+Screenshots were moved to the temporary repo-root `ss/` folder. The copied GridSim images are `ss17.jpg` through `ss26.jpg` there.
 
 Excluded content:
 

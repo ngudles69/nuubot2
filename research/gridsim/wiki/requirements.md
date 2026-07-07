@@ -219,11 +219,11 @@ The app should eventually let the user:
 
 - Load a symbol and market window.
 - See candlesticks and volume.
-- Draw a grid box over the chart like `screenshots/ss8.jpg`.
+- Draw a grid box over the chart like temporary `D:\rust\nuubot2\ss\ss25.jpg`.
 - Drag the top/bottom/time edges of the grid box.
 - Infer upper bound, lower bound, anchor, levels, and side from the box.
 - Configure levels, sizing, arithmetic/log spacing, fees, slippage, leverage, and account capital.
-- Draw two grids around an entry/anchor like `screenshots/ss9.jpg`.
+- Draw two grids around an entry/anchor like temporary `D:\rust\nuubot2\ss\ss26.jpg`.
 - Run or rerun the simulation from the chart state.
 - See fills, completed cycles, equity, liquidation, active exposure, and PnL directly on the chart.
 

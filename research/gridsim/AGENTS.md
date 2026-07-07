@@ -11,7 +11,7 @@ Read these before changing direction, architecture, docs, or code:
 Source material for the current requirements:
 
 - `transcripts/kGFLTrLfqmw.txt` - GridAlyzer/Gridilizer optimizer transcript.
-- `screenshots/` - screenshots for optimizer settings, output tables, grid drawings, and dual-grid placement ideas.
+- `D:\rust\nuubot2\ss\ss17.jpg` to `ss26.jpg` - temporary copied screenshots for optimizer settings, output tables, grid drawings, and dual-grid placement ideas.
 - `D:\rust\nuutrader6\src\nuubot\hcbots\ghbot\` - working GHBot grid and hedge formulas.
 - `D:\rust\nuutrader6\src\nuubot\hcbots\ledger\ledger.py` - working order, fill, position, and PnL accounting reference.
 - `D:\rust\nuubot2` - target concept source for bot config, signaler, executor, risk, chart display, report, and run proof shape.
