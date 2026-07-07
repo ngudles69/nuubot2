@@ -1,0 +1,1 @@
+"""Signaler chart-display ownership."""

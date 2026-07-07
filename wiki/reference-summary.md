@@ -15,7 +15,7 @@ Feature-level summary from:
 - Adopt an existing trading engine/tool. Do not build the engine from scratch.
 - Hyperliquid support must cover testnet/paper and later live trading using actual Hyperliquid responses.
 - Backtest, paper test, and live behavior must be comparable, with known variance accepted.
-- Backtesting must support strategy search across multiple periods and regimes, not one lucky backtest.
+- Backtesting must support bot search across multiple periods and regimes, not one lucky backtest.
 - Tool evaluation must be saved: rankings, tests, gaps, blockers, and fallback option.
 - Bot concepts must exist even if the adopted engine names them differently:
   - config

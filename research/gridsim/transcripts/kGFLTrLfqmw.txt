@@ -1,0 +1,83 @@
+Grid trading can be extremely profitable, but 
+it's also prone to sooner or later lose your money   because markets change over time. When in one 
+week, for example, we have a ranging market that   goes up and down a bit, you will for sure make 
+profits with a grid trading strategy. However, if   the market regime changes, and this is especially 
+the case, for example, for cryptocurrencies, so we   go, for example, from a sideways trend to a large 
+downtrend. Well, things become very difficult then   and you're prone to lose money with grid trading. 
+Now one way to navigate around this is to, for   example, on a weekly basis, optimize your grid to 
+kind of train them on the new volatility regime.   If you want to do this, manually, this is quite 
+labor, some there are of course also tools out   there on the internet that can do this for you. 
+However, you normally have to pay for the tools   somewhere around 20 to $50 per month, which is 
+of course not in the budget, within the budget of   everybody. So I thought I create a indicator for 
+trading view that by the way you can use for free,   you'll find the link to that indicator in the 
+description of this video. That helps you with   finding the optimal setting for a grid that has 
+the highest chance of making you profit. Now,   I want to walk you through this indicator, the 
+indicator is called gridilizer. And as I said,   you'll find a link in the description to this 
+indicator, which will lead you to this page.   And you can just use it on your chart. So you 
+want this in a lengthy description also of   all the settings you can use for the indicator. 
+If you like it, by the way, would be great if you   leave a comment underneath here, if you give 
+it a boost and so on and so forth, that way   I can keep stuff like this free for you guys. So 
+what can we do with this indicator? First of all,   we have to select an asset. I have optimized 
+this whole indicator towards cryptocurrencies.   There will be in the future, maybe also version 
+that works well on stocks, forex indices and so   on and so forth. But for now, we are talking about 
+cryptocurrencies. So once you attach the indicator   to the chart, you have to go to settings. Here 
+you can define this so-called look back period.   This means how many bars is the indicator supposed 
+to look back to find the optimal, most profitable   grid setting for this period. So since I'm on 
+a half our chart, I selected here, for example,   330 and six bars, which translates to one week 
+of data. Because this is my go to strategy that   I optimize my grids every week. I can then select 
+what type of grid do I want to trade. So do I want   a neutral trade, neutral grid, meaning below my 
+current price are only long orders. A buffer price   only short orders. I can have a long grid, for 
+example, if I think we are going to be in a more   up-ranging markets that would only trigger buy 
+trades underneath the starting price of a grid,   same with a short grid, which would do the 
+opposite, useful for a bear market. Or I can   even select a so-called hedge grid where I place 
+long and short orders at the same time at all of   my grid levels. So I want to, in this example, go 
+with a neutral grid. Here I can enter now how many   grids I want for a minimum to be there and how 
+many maximum grid lines I want. So I could say,   for example, I want, let's say, a minimum of 25 
+grids and I want a maximum of 75 grids. I then   have to enter here the fee my exchanges, charge 
+me. So, for example, if you work with take orders,   it would be most of a time something between 0.05 
+and 0.08. I went with 0.08 here. And what this   will do now, the indicator analyzes for the last 
+week of data, 336 30 minute candles, what the most   profitable settings for my defined grid would have 
+been. And it prints out here for me the results.   So it's, for example, found out that optimal in 
+the last week of data would have been 28 grids   with a grid spacing of 0.58%. This would have led 
+if you trade one Bitcoin grid that is, of course,   to a profit of 27,500 net. What 
+is important now to find here is   the break even spacing. So in order to break even 
+per trade, I need a minimum grid spacing of 0.1%,   why 0.1% because I have 0.05% fees. One time 
+for entering the trade, one time for exiting   the trade, two times 0.05 are 0.10. You can see 
+that the optimal grid spacing is well above those   0.1%, that a minimum would need to break even. 
+So this is great. Now, this tells me this is the   grid that would have been in the last week on the 
+30 minute candles for a week of look back data,   336 bars in this case candles, the most profitable 
+one. Now, of course, this is always easy to look   at this in a hindsight if I would have done my 
+results would have been this. But we work under   the premise here that the last week's volatility, 
+the last week's ranging to the upside and downside   is probably not going to change that much in 
+the upcoming week. So the settings we found   here for the past have maybe also a chance to be 
+profitable for the upcoming week. What I can do   then is I can show, let me indicate that show 
+me the forward facing grid, meaning how is the   which individual grid levels do I need to choose 
+now for the week going forward based on the best   optimal settings that we found for the last week. 
+And if you click on show forward projection grid,   you get this grid and it will show you basically 
+based on the price we are right now at which for   Bitcoin is around $72,500 US dollars. You would 
+need to select these grid levels here in order   to use the optimal settings that we found for 
+the past week of data. Now I can even go about   and select that I want to export these settings 
+either as a CSV file or in the form of CSV if you,   for example, were with Excel or as Jason file if 
+you want to use the data immediately, for example,   in a grid board. And I can do so by defining 
+an alert. So I go to the little clock item here   when I click on plus when I select the condition, 
+the condition is greater. Now what is important   is here I need to select any alert function 
+call when the timing same as shot and then   I can select here how I want to get 
+the results of a sofa example I tell   basically the bot here or trade I basically 
+tell the trading you send me the results of   these new grid spaces please my email. And then 
+I click on create so once the alert has fired I   get an email from trading view with all the grid 
+levels that were defined on the chart and since   I selected here the output format Jason I could 
+just copy paste this data for example now into for   example crypto trading grid board out there. And 
+this is actually going to be the next step in this   project for me as well that I'm going to design 
+a grid board that automatically catches these new   spaces for selected cryptocurrency and executes 
+them as trades out there. However, this is just   the beginning let me know guys if you think this 
+is a useful tool for your grid trading strategies.   If you want to support my work not only leave 
+a like and subscribe to the channel leave a   comment and check out the links underneath this 
+video where you will find will find links to for   example trading view if you don't have a trading 
+view account yet. Obviously you need this in order   to use this indicator. And if you want to support 
+me also sign up with my preferred crypto exchange   you'll find a link also in the description in 
+the pinned comment of this video and in the   description of this video obviously you'll find 
+also a link to this indicator on trading view   as I said it's completely free to use for you. 
+I don't share the source code for this one but   there is no nothing hindering you and using this 
+on as many charts as you want for now would be   great to get some feedback because like this we 
+can improve tools like this for the future and   really make stuff that is useful for you. Alright 
+that's it for today take care everybody bye bye.

@@ -1,0 +1,28 @@
+[general]
+symbol = "BTCUSDT"
+timeframe = "1h"
+quotes = "1s"
+
+[signaler]
+signal_kind = "emacross"
+fast = 9
+slow = 21
+regime = 200
+
+[risk]
+risk_kind = "conservative"
+max_dd_pct = 20
+max_loss_pct = 10
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+investment = 1000
+upper_pct = 5
+lower_pct = 3
+levels = 11
+
+[backtest]
+start = "2025-01-01"
+end = "2025-03-31"

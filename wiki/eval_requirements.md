@@ -78,13 +78,13 @@ Must assess:
 - multi-period testing: in-sample, validation, out-of-sample.
 - multi-regime testing: bull, bear, chop, trend, mixed.
 - useful metrics: PnL, return, drawdown, win/loss, profit factor, EV, fees, slippage.
-- speed good enough for strategy search.
+- speed good enough for bot search.
 - reproducible artifacts and saved results.
 - ability to compare candidates and preserve evaluation evidence.
 
 Blocker examples:
 
-- backtests are too slow for practical strategy search.
+- backtests are too slow for practical bot search.
 - cannot run parameter sweeps.
 - cannot account for fees/slippage enough to compare with paper/live.
 
@@ -92,7 +92,7 @@ Blocker examples:
 
 Must assess:
 
-- same or near-same strategy path for backtest, paper, and live.
+- same or near-same bot path for backtest, paper, and live.
 - paper testing against Hyperliquid testnet.
 - live trading path for Hyperliquid.
 - variance tracking between backtest and paper/live.
@@ -125,7 +125,7 @@ Must support or be buildable:
 Blocker examples:
 
 - only manual bot start.
-- no programmable strategy/executor layer.
+- no programmable bot/executor layer.
 - bot state cannot be isolated per symbol/account.
 
 ## Category 5: Executor Types

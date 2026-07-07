@@ -4,16 +4,19 @@ import argparse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html import escape
+from bisect import bisect_right
 import json
+from math import sqrt
 from pathlib import Path
 import sqlite3
+from statistics import mean, stdev
 from time import perf_counter
 from typing import Any
 
 import polars as pl
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.config import BacktestEngineConfig, LoggingConfig, StrategyConfig
-from nautilus_trader.model.data import Bar, BarSpecification, BarType
+from nautilus_trader.model.data import Bar, BarSpecification, BarType, QuoteTick
 from nautilus_trader.model.enums import (
     AccountType,
     AggregationSource,
@@ -26,15 +29,21 @@ from nautilus_trader.model.enums import (
 )
 from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId, PositionId, Venue
 from nautilus_trader.model.objects import Money
+from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.trading.strategy import Strategy
 
+from nuubot.core.loop import bar_open_event
+from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig
+from nuubot.executors.trade.trade import TradeExecutor, TradeExecutorConfig, TradePlan
+from nuubot.signalers.emacross.emacross import build_emacross_rows, check as check_emacross
+
 
 DATA_ROOT = Path(r"C:\workspace\data\parquet")
+QUOTE_ROOT = Path(r"C:\workspace\data\nautilus\quotes")
 RESULT_ROOT = Path("workspace/results")
 STARTING_BALANCE_USDT = 10_000.0
-GRID_COMMITTED_USDT = 5_000.0
-GRID_USABLE_USDT = 4_750.0
+GRID_INVESTMENT_USDT = 1_000.0
 DEFAULT_CANDLE_STYLE = "mt5-outline"
 DEFAULT_CANDLE_COLOR = "#15803d"
 DEFAULT_CHART_SETTINGS_VERSION = 1
@@ -70,6 +79,37 @@ def chart_settings(candle_style: str, candle_color: str) -> dict[str, Any]:
             "entryColor": "#9ca3af",
             "exitProfitColor": "#22c55e",
             "exitLossColor": "#ef4444",
+        },
+        "overlays": {
+            "long": {
+                "color": "#22c55e",
+                "boxWidth": 1.4,
+                "boxOpacity": 0.9,
+                "lineWidth": 0.9,
+                "lineOpacity": 0.42,
+            },
+            "short": {
+                "color": "#ef4444",
+                "boxWidth": 1.4,
+                "boxOpacity": 0.9,
+                "lineWidth": 0.9,
+                "lineOpacity": 0.42,
+            },
+            "entry": {
+                "color": "#cbd5e1",
+                "boxWidth": 1.2,
+                "boxOpacity": 0.7,
+                "lineWidth": 1.1,
+                "lineOpacity": 0.78,
+            },
+            "default": {
+                "color": "#94a3b8",
+                "boxWidth": 1.2,
+                "boxOpacity": 0.75,
+                "lineWidth": 0.8,
+                "lineOpacity": 0.35,
+            },
+            "dash": "dashed",
         },
         "volume": {
             "upColor": "rgba(34,197,94,.48)",
@@ -113,15 +153,20 @@ class TimedBlock:
 @dataclass(frozen=True)
 class RunConfig:
     symbol: str
+    timeframe: str
     start: str
     end: str
     data_root: Path
+    quote_root: Path
+    quotes: str
     result_root: Path
     candle_style: str
     candle_color: str
+    run_id: str = ""
+    executor_config: dict[str, Any] | None = None
 
 
-class EmaStrategyConfig(StrategyConfig, frozen=True):
+class EmaBotConfig(StrategyConfig, frozen=True):
     bot_name: str
     bar_type: BarType
     instrument_id: InstrumentId
@@ -129,63 +174,70 @@ class EmaStrategyConfig(StrategyConfig, frozen=True):
     starting_balance: float
 
 
-class TradeBotStrategyConfig(EmaStrategyConfig, frozen=True):
+class TradeProofBotConfig(EmaBotConfig, frozen=True):
     risk_pct: float
 
 
-class GridBotStrategyConfig(EmaStrategyConfig, frozen=True):
-    grid_levels: int
-    grid_usable: float
-    committed_capital: float
+class GridProofBotConfig(EmaBotConfig, frozen=True):
+    investment: float
+    upper_pct: float
+    lower_pct: float
+    levels: int
+    close_at_ns: int | None
 
 
-class TradeBotStrategy(Strategy):
-    def __init__(self, config: TradeBotStrategyConfig) -> None:
+class TradeProofBot(Strategy):
+    def __init__(self, config: TradeProofBotConfig) -> None:
         super().__init__(config)
         self.bar_type = config.bar_type
         self.instrument_id = config.instrument_id
-        self.rows = {int(row["ts_ns"]): row for row in config.rows}
+        self.rows = sorted(config.rows, key=lambda row: int(row["ts_ns"]))
+        self.rows_by_ts = {int(row["ts_ns"]): row for row in self.rows}
         self.risk_pct = config.risk_pct
+        self.executor = TradeExecutor(TradeExecutorConfig(risk_pct=config.risk_pct))
         self.cash = config.starting_balance
         self.active_position_id: PositionId | None = None
         self.active_side = ""
         self.tp_price = 0.0
         self.sl_price = 0.0
+        self.pending_plans: dict[str, TradePlan] = {}
         self.order_seq = 0
+        self.previous_closed_row: dict[str, Any] | None = None
 
     def on_start(self) -> None:
         self.subscribe_bars(self.bar_type)
 
     def on_stop(self) -> None:
-        pass
+        if self.pending_plans:
+            self.cancel_all_orders(self.instrument_id)
+            self.pending_plans.clear()
 
     def on_bar(self, bar: Bar) -> None:
-        row = self.rows.get(int(bar.ts_event))
+        row = self.rows_by_ts.get(int(bar.ts_event))
         if row is None:
             return
 
         # Exit active position.
         if self.active_position_id is not None:
-            close_price = float(bar.close)
-            if self.active_side == "long" and (float(bar.high) >= self.tp_price or float(bar.low) <= self.sl_price):
-                self.close_active("tp" if float(bar.high) >= self.tp_price else "sl", close_price)
-            elif self.active_side == "short" and (float(bar.low) <= self.tp_price or float(bar.high) >= self.sl_price):
-                self.close_active("tp" if float(bar.low) <= self.tp_price else "sl", close_price)
+            reason = self.executor.exit_reason(self.active_side, float(bar.high), float(bar.low), self.tp_price, self.sl_price)
+            if reason:
+                self.close_active(reason)
+            self.previous_closed_row = row
             return
 
-        # Enter on signal.
-        signal = row["signal"]
-        if signal not in {"long", "short"}:
+        if self.pending_plans:
+            self.previous_closed_row = row
             return
-        if row["atr_4h"] is None:
-            return
-        atr = float(row["atr_4h"])
-        if atr <= 0:
-            return
-        self.open_trade(signal, float(bar.close), atr, int(bar.ts_event))
+        event = bar_open_event(row, self.previous_closed_row, CHART_BAR_US)
+        if event is not None:
+            signal = check_emacross(event.previous_closed_bar)
+            plan = self.executor.entry_plan(signal, event.current_open_price, self.cash)
+            if plan is not None:
+                self.open_trade(plan)
+        self.previous_closed_row = row
 
     def on_order_filled(self, event) -> None:
-        if event.position_id != self.active_position_id:
+        if not str(event.position_id).startswith("tradebot:"):
             return
         if event.order_side.name == "BUY":
             signed = float(event.last_qty)
@@ -193,34 +245,48 @@ class TradeBotStrategy(Strategy):
             signed = -float(event.last_qty)
         self.cash -= signed * float(event.last_px)
         self.cash -= money_value(event.commission)
+        role = role_from_client_order_id(str(event.client_order_id))
+        position_key = str(event.position_id)
+        if role == "entry" and position_key in self.pending_plans:
+            plan = self.pending_plans.pop(position_key)
+            self.active_position_id = event.position_id
+            self.active_side = plan.side
+            self.tp_price = plan.tp_price
+            self.sl_price = plan.sl_price
+        elif role != "entry" and event.position_id == self.active_position_id:
+            self.active_position_id = None
+            self.active_side = ""
+            self.tp_price = 0.0
+            self.sl_price = 0.0
 
-    def open_trade(self, side: str, price: float, atr: float, ts_ns: int) -> None:
+    def open_trade(self, plan: TradePlan) -> None:
         instrument = self.cache.instrument(self.instrument_id)
-        notional = max(self.cash * self.risk_pct / 100, 10.0)
-        quantity = instrument.make_qty(notional / price)
+        quantity = instrument.make_qty(plan.notional / plan.entry_price)
         if float(quantity) <= 0:
             return
         self.order_seq += 1
         position_id = PositionId(f"tradebot:{self.order_seq}")
-        order = self.order_factory.market(
+        order = self.order_factory.limit(
             instrument_id=self.instrument_id,
-            order_side=OrderSide.BUY if side == "long" else OrderSide.SELL,
+            order_side=OrderSide.BUY if plan.side == "long" else OrderSide.SELL,
             quantity=quantity,
+            price=instrument.make_price(plan.entry_price),
             time_in_force=TimeInForce.GTC,
             client_order_id=ClientOrderId(f"tradebot-{self.order_seq}-entry"),
-            tags=["bot:tradebot", f"role:entry", f"side:{side}"],
+            tags=[
+                "bot:tradebot",
+                "role:entry",
+                f"side:{plan.side}",
+                f"signal:{plan.signal_id}",
+                f"entry:{plan.entry_price:.8f}",
+                f"tp:{plan.tp_price:.8f}",
+                f"sl:{plan.sl_price:.8f}",
+            ],
         )
         self.submit_order(order, position_id=position_id)
-        self.active_position_id = position_id
-        self.active_side = side
-        if side == "long":
-            self.tp_price = price + atr
-            self.sl_price = price - atr / 3
-        else:
-            self.tp_price = price - atr
-            self.sl_price = price + atr / 3
+        self.pending_plans[str(position_id)] = plan
 
-    def close_active(self, reason: str, price: float) -> None:
+    def close_active(self, reason: str) -> None:
         if self.active_position_id is None:
             return
         instrument = self.cache.instrument(self.instrument_id)
@@ -238,77 +304,140 @@ class TradeBotStrategy(Strategy):
             tags=["bot:tradebot", f"role:{reason}", f"side:{self.active_side}"],
         )
         self.submit_order(order, position_id=self.active_position_id)
-        self.active_position_id = None
-        self.active_side = ""
-        self.tp_price = 0.0
-        self.sl_price = 0.0
 
 
-class GridBotStrategy(Strategy):
-    def __init__(self, config: GridBotStrategyConfig) -> None:
+class GridProofBot(Strategy):
+    def __init__(self, config: GridProofBotConfig) -> None:
         super().__init__(config)
         self.bar_type = config.bar_type
         self.instrument_id = config.instrument_id
-        self.rows = {int(row["ts_ns"]): row for row in config.rows}
-        self.grid_levels = config.grid_levels
-        self.grid_usable = config.grid_usable
-        self.committed_capital = config.committed_capital
+        self.rows_by_ts = {int(row["ts_ns"]): row for row in config.rows}
+        self.executor = GridExecutor(
+            GridExecutorConfig(
+                investment=config.investment,
+                upper_pct=config.upper_pct,
+                lower_pct=config.lower_pct,
+                levels=config.levels,
+            )
+        )
         self.active = False
+        self.active_side = ""
         self.upper = 0.0
         self.lower = 0.0
         self.levels: list[float] = []
+        self.per_level_notional = 0.0
         self.level_positions: dict[int, PositionId] = {}
+        self.submitted_exit_positions: set[str] = set()
         self.order_seq = 0
-        self.completed = False
+        self.pending_signal: dict[str, Any] | None = None
+        self.used_signal_ids: set[str] = set()
+        self.last_grid_exit_ts_ns = 0
+        self.close_at_ns = config.close_at_ns
+        self.events: list[dict[str, Any]] = []
 
     def on_start(self) -> None:
         self.subscribe_bars(self.bar_type)
+        self.subscribe_quote_ticks(self.instrument_id)
 
     def on_stop(self) -> None:
         pass
 
     def on_bar(self, bar: Bar) -> None:
-        row = self.rows.get(int(bar.ts_event))
-        if row is None or self.completed:
+        row = self.rows_by_ts.get(int(bar.ts_event))
+        if row is None:
+            return
+        signal = check_emacross(row)
+        if signal is not None:
+            self.pending_signal = signal
+
+    def on_quote_tick(self, tick: QuoteTick) -> None:
+        bid = float(tick.bid_price)
+        ask = float(tick.ask_price)
+        ts_ns = int(tick.ts_event)
+
+        if self.active and self.close_at_ns is not None and ts_ns >= self.close_at_ns:
+            self.pending_signal = None
+            self.last_grid_exit_ts_ns = ts_ns
+            self.exit_grid("run_end", ts_ns)
             return
 
-        # Exit whole grid.
-        if self.active and (float(bar.high) >= self.upper or float(bar.low) <= self.lower):
-            self.exit_grid("upper_bound" if float(bar.high) >= self.upper else "lower_bound")
-            self.completed = True
+        reason = self.boundary_reason(bid, ask)
+        if self.active and reason:
+            self.pending_signal = None
+            self.last_grid_exit_ts_ns = ts_ns
+            self.exit_grid(reason, ts_ns)
             return
 
-        # Start one grid.
-        if row["atr_4h"] is None:
+        if self.pending_signal is None:
             return
-        if not self.active and row["signal"] == "long" and float(row["atr_4h"]) > 0:
-            self.start_grid(float(bar.close), float(row["atr_4h"]))
+        signal_id = str(self.pending_signal["signal_id"])
+        if signal_id in self.used_signal_ids:
+            self.pending_signal = None
+            return
+        signal_ts_us = self.pending_signal.get("signal_ts_us")
+        if signal_ts_us is None or int(signal_ts_us) * 1000 >= ts_ns:
+            return
+        if int(signal_ts_us) * 1000 <= self.last_grid_exit_ts_ns:
+            self.pending_signal = None
+            return
+        side = str(self.pending_signal["side"])
+        if side in {"long", "short"} and not self.active:
+            self.start_grid(side, ask if side == "long" else bid, ts_ns)
+        self.used_signal_ids.add(signal_id)
+        self.pending_signal = None
 
     def on_order_filled(self, event) -> None:
         tags = self.order_tags(event.client_order_id)
-        if tags.get("bot") != "gridbot" or tags.get("role") != "entry":
+        if tags.get("bot") != "gridbot":
+            return
+        role = tags.get("role")
+        if role not in {"entry", "grid_exit"}:
             return
         level = int(tags["level"])
-        if level + 1 >= len(self.levels):
+        if role == "grid_exit":
+            if self.active:
+                self.place_grid_entry(level, self.levels[level], self.per_level_notional, seeded=False)
             return
-        self.place_grid_exit(level, self.levels[level + 1], event.position_id)
+        if role != "entry" or str(event.position_id) in self.submitted_exit_positions:
+            return
+        if self.active_side == "long" and level + 1 < len(self.levels):
+            self.place_grid_exit(level, self.levels[level + 1], event.position_id)
+        elif self.active_side == "short" and level - 1 >= 0:
+            self.place_grid_exit(level, self.levels[level - 1], event.position_id)
 
-    def start_grid(self, entry_price: float, atr: float) -> None:
+    def start_grid(self, side: str, entry_price: float, ts_ns: int) -> None:
+        plan = self.executor.start_plan(side, entry_price)
         self.active = True
-        self.upper = entry_price + atr * 1.5
-        self.lower = entry_price - atr * 1.5
-        step = (self.upper - self.lower) / (self.grid_levels - 1)
-        self.levels = [self.lower + step * index for index in range(self.grid_levels)]
-        current_level = min(range(len(self.levels)), key=lambda index: abs(self.levels[index] - entry_price))
-        per_level_usdt = self.grid_usable / (self.grid_levels - 2)
+        self.active_side = side
+        self.upper = plan.upper
+        self.lower = plan.lower
+        self.levels = list(plan.levels)
+        self.per_level_notional = plan.per_level_notional
+        self.level_positions.clear()
+        self.submitted_exit_positions.clear()
+        self.events.append(
+            {
+                "kind": "executor_start",
+                "ts_event": ts_ns,
+                "side": side,
+                "entry": round(entry_price, 8),
+                "lower": round(plan.lower, 8),
+                "upper": round(plan.upper, 8),
+                "levels": [round(level, 8) for level in plan.levels],
+            }
+        )
 
-        # Seed sells above entry with one entry order per level.
-        for level in range(current_level, self.grid_levels - 1):
-            self.place_grid_entry(level, entry_price, per_level_usdt, seeded=True)
+        if side == "long":
+            for level in range(max(plan.current_level, 1), len(self.levels) - 1):
+                self.place_grid_entry(level, entry_price, plan.per_level_notional, seeded=True)
+            for level in range(1, max(plan.current_level, 1)):
+                self.place_grid_entry(level, self.levels[level], plan.per_level_notional, seeded=False)
+            return
 
-        # Place buy grid below entry.
-        for level in range(1, current_level):
-            self.place_grid_entry(level, self.levels[level], per_level_usdt, seeded=False)
+        for level in range(1, min(plan.current_level, len(self.levels) - 2) + 1):
+            self.place_grid_entry(level, entry_price, plan.per_level_notional, seeded=True)
+        for level in range(max(plan.current_level + 1, 1), len(self.levels) - 1):
+            self.place_grid_entry(level, self.levels[level], plan.per_level_notional, seeded=False)
 
     def place_grid_entry(self, level: int, price: float, notional: float, seeded: bool) -> None:
         instrument = self.cache.instrument(self.instrument_id)
@@ -316,26 +445,27 @@ class GridBotStrategy(Strategy):
         if float(quantity) <= 0:
             return
         self.order_seq += 1
-        position_id = PositionId(f"gridbot:level:{level}:cycle:{self.order_seq}")
+        position_id = PositionId(f"gridbot:{self.active_side}:level:{level}:cycle:{self.order_seq}")
         self.level_positions[level] = position_id
+        side = OrderSide.BUY if self.active_side == "long" else OrderSide.SELL
         if seeded:
             order = self.order_factory.market(
                 instrument_id=self.instrument_id,
-                order_side=OrderSide.BUY,
+                order_side=side,
                 quantity=quantity,
                 time_in_force=TimeInForce.GTC,
                 client_order_id=ClientOrderId(f"gridbot-{self.order_seq}-L{level}-entry"),
-                tags=["bot:gridbot", "role:entry", f"level:{level}", "seeded:true"],
+                tags=["bot:gridbot", "role:entry", f"level:{level}", f"side:{self.active_side}", "seeded:true"],
             )
         else:
             order = self.order_factory.limit(
                 instrument_id=self.instrument_id,
-                order_side=OrderSide.BUY,
+                order_side=side,
                 quantity=quantity,
                 price=instrument.make_price(price),
                 time_in_force=TimeInForce.GTC,
                 client_order_id=ClientOrderId(f"gridbot-{self.order_seq}-L{level}-entry"),
-                tags=["bot:gridbot", "role:entry", f"level:{level}", "seeded:false"],
+                tags=["bot:gridbot", "role:entry", f"level:{level}", f"side:{self.active_side}", "seeded:false"],
             )
         self.submit_order(order, position_id=position_id)
 
@@ -344,20 +474,47 @@ class GridBotStrategy(Strategy):
         position = self.cache.position(position_id)
         if position is None or not position.is_open:
             return
+        if str(position_id) in self.submitted_exit_positions:
+            return
         self.order_seq += 1
+        self.submitted_exit_positions.add(str(position_id))
+        side = OrderSide.SELL if self.active_side == "long" else OrderSide.BUY
         order = self.order_factory.limit(
             instrument_id=self.instrument_id,
-            order_side=OrderSide.SELL,
+            order_side=side,
             quantity=instrument.make_qty(float(position.quantity)),
             price=instrument.make_price(price),
             time_in_force=TimeInForce.GTC,
             reduce_only=True,
             client_order_id=ClientOrderId(f"gridbot-{self.order_seq}-L{level}-exit"),
-            tags=["bot:gridbot", "role:grid_exit", f"level:{level}"],
+            tags=["bot:gridbot", "role:grid_exit", f"level:{level}", f"side:{self.active_side}"],
         )
         self.submit_order(order, position_id=position_id)
 
-    def exit_grid(self, reason: str) -> None:
+    def boundary_reason(self, bid: float, ask: float) -> str:
+        if self.active_side == "long":
+            if bid >= self.upper:
+                return "upper_bound"
+            if bid <= self.lower:
+                return "lower_bound"
+        elif self.active_side == "short":
+            if ask >= self.upper:
+                return "upper_bound"
+            if ask <= self.lower:
+                return "lower_bound"
+        return ""
+
+    def exit_grid(self, reason: str, ts_ns: int) -> None:
+        self.events.append(
+            {
+                "kind": "executor_stop",
+                "ts_event": ts_ns,
+                "side": self.active_side,
+                "reason": reason,
+                "lower": round(self.lower, 8),
+                "upper": round(self.upper, 8),
+            }
+        )
         self.cancel_all_orders(self.instrument_id)
         positions = self.cache.positions_open(instrument_id=self.instrument_id)
         for position in positions:
@@ -376,6 +533,10 @@ class GridBotStrategy(Strategy):
             )
             self.submit_order(order, position_id=position.id)
         self.active = False
+        self.active_side = ""
+        self.level_positions.clear()
+        self.submitted_exit_positions.clear()
+        self.per_level_notional = 0.0
 
     def order_tags(self, client_order_id: ClientOrderId) -> dict[str, str]:
         order = self.cache.order(client_order_id)
@@ -391,44 +552,70 @@ class GridBotStrategy(Strategy):
 
 def main() -> None:
     args = parse_args()
-    timer = Timer()
     config = RunConfig(
         symbol=args.symbol,
+        timeframe=args.timeframe,
         start=args.start,
         end=args.end,
         data_root=Path(args.data_root),
+        quote_root=Path(args.quote_root),
+        quotes=args.quotes,
         result_root=Path(args.result_root),
         candle_style=args.candle_style,
         candle_color=args.candle_color,
     )
+    run_dir, timer = run_proof(config, ("trade", "grid"))
+    print(json.dumps({"run_dir": str(run_dir), "timing_seconds": timer.values}, indent=2))
+
+
+def run_proof(config: RunConfig, executor_kinds: tuple[str, ...]) -> tuple[Path, Timer]:
+    timer = Timer()
 
     with timer.time("total"):
         with timer.time("load_data"):
             data = load_market_data(config)
         with timer.time("prepare_nautilus"):
-            instrument = TestInstrumentProvider.btcusdt_perp_binance()
+            instrument = TestInstrumentProvider.btcusdt_binance()
             bar_type = BarType(
                 instrument.id,
                 BarSpecification(1, BarAggregation.HOUR, PriceType.LAST),
                 AggregationSource.EXTERNAL,
             )
             bars = nautilus_bars(data.hourly, instrument, bar_type)
-        trade = run_bot("tradebot", TradeBotStrategy, trade_config(bar_type, instrument.id, data.signal_rows), bars, instrument, timer)
-        grid = run_bot("gridbot", GridBotStrategy, grid_config(bar_type, instrument.id, data.signal_rows), bars, instrument, timer)
+            quotes = load_quote_ticks(config, instrument) if "grid" in executor_kinds else []
+        bots: dict[str, dict[str, Any]] = {}
+        for executor_kind in executor_kinds:
+            if executor_kind == "trade":
+                bots["tradebot"] = run_bot("tradebot", TradeProofBot, trade_config(bar_type, instrument.id, data.signal_rows), bars, instrument, timer)
+            elif executor_kind == "grid":
+                bots["gridbot"] = run_bot(
+                    "gridbot",
+                    GridProofBot,
+                    grid_config(bar_type, instrument.id, data.signal_rows, config.executor_config, close_at_ns=int(quotes[-1].ts_event)),
+                    (bars, quotes),
+                    instrument,
+                    timer,
+                    bar_execution=False,
+                )
+            else:
+                raise RuntimeError(f"unsupported proof executor: {executor_kind}")
         with timer.time("write_outputs"):
-            run_dir = write_outputs(config, data, {"tradebot": trade, "gridbot": grid}, timer.values)
+            run_dir = write_outputs(config, data, bots, timer.values)
 
     timer.values["total"] = round(timer.values["total"], 6)
     update_timing_outputs(run_dir, timer.values)
-    print(json.dumps({"run_dir": str(run_dir), "timing_seconds": timer.values}, indent=2))
+    return run_dir, timer
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbol", default="BTCUSDT")
+    parser.add_argument("--timeframe", default="1h", choices=["1h"])
     parser.add_argument("--start", default="2025-01-01")
     parser.add_argument("--end", default="2025-03-31")
     parser.add_argument("--data-root", default=str(DATA_ROOT))
+    parser.add_argument("--quote-root", default=str(QUOTE_ROOT))
+    parser.add_argument("--quotes", default="1s", choices=["1s", "10s", "1m"])
     parser.add_argument("--result-root", default=str(RESULT_ROOT))
     parser.add_argument("--chart-candle-style", "--candle-style", dest="candle_style", choices=["mt5-outline", "red-green"], default=DEFAULT_CANDLE_STYLE)
     parser.add_argument("--chart-candle-color", "--candle-color", dest="candle_color", default=DEFAULT_CANDLE_COLOR)
@@ -443,84 +630,46 @@ class MarketData:
 
 
 def load_market_data(config: RunConfig) -> MarketData:
-    files = parquet_files(config.data_root, config.symbol, config.start, config.end)
-    start_us = parse_date_us(config.start)
-    end_us = parse_date_us(config.end)
-    frame = (
-        pl.scan_parquet([str(path) for path in files])
-        .select("open_time_us", "open", "high", "low", "close", "volume")
-        .filter((pl.col("open_time_us") >= start_us) & (pl.col("open_time_us") < end_us))
-    )
-    hourly = aggregate_bars(frame, 3_600_000_000).collect()
-    four_hour = aggregate_bars(frame, 14_400_000_000).collect()
+    hourly = load_candles(config, config.timeframe)
+    four_hour = load_candles(config, "4h")
     if hourly.is_empty() or four_hour.is_empty():
         raise RuntimeError("no bars loaded from parquet")
-    return MarketData(hourly=hourly, four_hour=four_hour, signal_rows=signals(hourly, four_hour))
+    return MarketData(hourly=hourly, four_hour=four_hour, signal_rows=build_emacross_rows(hourly, four_hour))
 
 
-def parquet_files(data_root: Path, symbol: str, start: str, end: str) -> list[Path]:
-    folder = data_root / symbol / "1s"
+def load_candles(config: RunConfig, timeframe: str) -> pl.DataFrame:
+    files = parquet_files(config.data_root, config.symbol, timeframe, config.start, config.end)
+    start_us = parse_date_us(config.start)
+    end_us = parse_date_us(config.end)
+    return (
+        pl.scan_parquet([str(path) for path in files])
+        .select("open_time_us", "close_time_us", "open", "high", "low", "close", "volume")
+        .filter((pl.col("open_time_us") >= start_us) & (pl.col("open_time_us") < end_us))
+        .with_columns(
+            (pl.col("close_time_us") + 1).alias("event_ts_us"),
+        )
+        .sort("open_time_us")
+        .select("open_time_us", "close_time_us", "event_ts_us", "open", "high", "low", "close", "volume")
+        .collect()
+    )
+
+
+def parquet_files(data_root: Path, symbol: str, timeframe: str, start: str, end: str) -> list[Path]:
+    folder = data_root / symbol / timeframe
     if not folder.exists():
         raise FileNotFoundError(f"missing parquet folder: {folder}")
     start_month = start[:7]
     end_month = end[:7]
     files = sorted(path for path in folder.glob("*.parquet") if start_month <= path.stem[-7:] <= end_month)
     if not files:
-        raise FileNotFoundError(f"no parquet files for {symbol} between {start} and {end}")
+        raise FileNotFoundError(f"no {timeframe} parquet files for {symbol} between {start} and {end}")
     return files
-
-
-def aggregate_bars(frame: pl.LazyFrame, interval_us: int) -> pl.LazyFrame:
-    return (
-        frame.with_columns(((pl.col("open_time_us") // interval_us) * interval_us + interval_us).alias("ts_us"))
-        .group_by("ts_us")
-        .agg(
-            pl.col("open").first().alias("open"),
-            pl.col("high").max().alias("high"),
-            pl.col("low").min().alias("low"),
-            pl.col("close").last().alias("close"),
-            pl.col("volume").sum().alias("volume"),
-        )
-        .sort("ts_us")
-    )
-
-
-def signals(hourly: pl.DataFrame, four_hour: pl.DataFrame) -> tuple[dict[str, Any], ...]:
-    four = four_hour.with_columns(
-        pl.col("close").ewm_mean(span=200, adjust=False).alias("ema_200_4h"),
-        true_range(four_hour).rolling_mean(10).alias("atr_4h"),
-    ).select("ts_us", "ema_200_4h", "atr_4h")
-    rows = hourly.with_columns(
-        pl.col("close").ewm_mean(span=9, adjust=False).alias("ema_9"),
-        pl.col("close").ewm_mean(span=21, adjust=False).alias("ema_21"),
-    )
-    rows = rows.with_columns((pl.col("ema_9") - pl.col("ema_21")).alias("ema_diff"))
-    rows = rows.with_columns(pl.col("ema_diff").shift(1).alias("prev_ema_diff"))
-    rows = rows.join_asof(four, on="ts_us", strategy="backward")
-    rows = rows.with_columns(
-        pl.when((pl.col("prev_ema_diff") <= 0) & (pl.col("ema_diff") > 0) & (pl.col("close") > pl.col("ema_200_4h")))
-        .then(pl.lit("long"))
-        .when((pl.col("prev_ema_diff") >= 0) & (pl.col("ema_diff") < 0) & (pl.col("close") < pl.col("ema_200_4h")))
-        .then(pl.lit("short"))
-        .otherwise(pl.lit(""))
-        .alias("signal"),
-        (pl.col("ts_us") * 1000).alias("ts_ns"),
-    )
-    return tuple(rows.to_dicts())
-
-
-def true_range(frame: pl.DataFrame) -> pl.Series:
-    prev_close = frame["close"].shift(1)
-    high_low = frame["high"] - frame["low"]
-    high_prev = (frame["high"] - prev_close).abs()
-    low_prev = (frame["low"] - prev_close).abs()
-    return pl.max_horizontal(high_low, high_prev, low_prev).fill_null(high_low)
 
 
 def nautilus_bars(frame: pl.DataFrame, instrument: Any, bar_type: BarType) -> list[Bar]:
     bars = []
     for row in frame.iter_rows(named=True):
-        ts_ns = int(row["ts_us"]) * 1000
+        ts_ns = int(row["event_ts_us"]) * 1000
         bars.append(
             Bar(
                 bar_type,
@@ -536,8 +685,22 @@ def nautilus_bars(frame: pl.DataFrame, instrument: Any, bar_type: BarType) -> li
     return bars
 
 
-def trade_config(bar_type: BarType, instrument_id: InstrumentId, rows: tuple[dict[str, Any], ...]) -> TradeBotStrategyConfig:
-    return TradeBotStrategyConfig(
+def load_quote_ticks(config: RunConfig, instrument: Any) -> list[QuoteTick]:
+    folder = (config.quote_root / config.symbol / config.quotes).resolve()
+    if not folder.exists():
+        raise FileNotFoundError(f"missing Nautilus quote folder: {folder}")
+    start_ns = parse_date_us(config.start) * 1000
+    end_ns = parse_date_us(config.end) * 1000
+    ticks = ParquetDataCatalog(str(folder)).quote_ticks(start=start_ns, end=end_ns)
+    if not ticks:
+        raise RuntimeError(f"no quote ticks loaded from {folder} for {instrument.id}")
+    if ticks[0].instrument_id != instrument.id:
+        raise RuntimeError(f"quote instrument mismatch: expected {instrument.id}, got {ticks[0].instrument_id}")
+    return ticks
+
+
+def trade_config(bar_type: BarType, instrument_id: InstrumentId, rows: tuple[dict[str, Any], ...]) -> TradeProofBotConfig:
+    return TradeProofBotConfig(
         bot_name="tradebot",
         bar_type=bar_type,
         instrument_id=instrument_id,
@@ -548,27 +711,38 @@ def trade_config(bar_type: BarType, instrument_id: InstrumentId, rows: tuple[dic
     )
 
 
-def grid_config(bar_type: BarType, instrument_id: InstrumentId, rows: tuple[dict[str, Any], ...]) -> GridBotStrategyConfig:
-    return GridBotStrategyConfig(
+def grid_config(
+    bar_type: BarType,
+    instrument_id: InstrumentId,
+    rows: tuple[dict[str, Any], ...],
+    config: dict[str, Any] | None = None,
+    close_at_ns: int | None = None,
+) -> GridProofBotConfig:
+    grid = config or {}
+    return GridProofBotConfig(
         bot_name="gridbot",
         bar_type=bar_type,
         instrument_id=instrument_id,
         rows=rows,
         starting_balance=STARTING_BALANCE_USDT,
-        grid_levels=11,
-        grid_usable=GRID_USABLE_USDT,
-        committed_capital=GRID_COMMITTED_USDT,
+        investment=float(grid.get("investment", GRID_INVESTMENT_USDT)),
+        upper_pct=float(grid.get("upper_pct", 5.0)),
+        lower_pct=float(grid.get("lower_pct", 3.0)),
+        levels=int(grid.get("levels", 11)),
+        close_at_ns=close_at_ns,
         strategy_id="gridbot-001",
     )
 
 
 def run_bot(
     name: str,
-    strategy_cls: type[Strategy],
-    strategy_config: EmaStrategyConfig,
-    bars: list[Bar],
+    bot_cls: type[Strategy],
+    bot_config: EmaBotConfig,
+    bars: list[Any] | tuple[list[Any], ...],
     instrument: Any,
     timer: Timer,
+    *,
+    bar_execution: bool = True,
 ) -> dict[str, Any]:
     with timer.time(f"backtest_{name}"):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True), run_analysis=True))
@@ -577,20 +751,26 @@ def run_bot(
             OmsType.HEDGING,
             AccountType.MARGIN,
             [Money.from_str("10000 USDT")],
-            bar_execution=True,
+            bar_execution=bar_execution,
             trade_execution=False,
             use_position_ids=True,
         )
         engine.add_instrument(instrument)
-        engine.add_data(bars)
-        engine.add_strategy(strategy_cls(strategy_config))
+        if isinstance(bars, tuple):
+            for data in bars:
+                engine.add_data(data)
+        else:
+            engine.add_data(bars)
+        strategy = bot_cls(bot_config)
+        engine.add_strategy(strategy)
         engine.run()
-        output = export_bot(name, engine)
+        output = export_bot(name, engine, getattr(strategy, "events", []))
         engine.dispose()
         return output
 
 
-def export_bot(name: str, engine: BacktestEngine) -> dict[str, Any]:
+def export_bot(name: str, engine: BacktestEngine, events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    events = events or []
     orders = [order_row(name, order) for order in engine.cache.orders()]
     positions = [position_row(name, position) for position in engine.cache.positions()]
     fills = []
@@ -598,8 +778,118 @@ def export_bot(name: str, engine: BacktestEngine) -> dict[str, Any]:
         for event in position.events:
             if event.__class__.__name__ == "OrderFilled":
                 fills.append(fill_row(name, event))
-    stats = stats_row(name, positions, orders, fills)
-    return {"stats": stats, "positions": positions, "orders": orders, "fills": fills}
+    orders.sort(key=lambda row: (row.get("ts_init") or 0, row["client_order_id"]))
+    positions.sort(key=lambda row: (row.get("ts_opened") or 0, row["position_id"]))
+    fills.sort(key=lambda row: (row.get("ts_event") or 0, row["client_order_id"]))
+    botruns = botrun_rows(name, positions, orders, fills, events)
+    stats = stats_row(name, positions, orders, fills, botruns)
+    return {"stats": stats, "botruns": botruns, "positions": positions, "orders": orders, "fills": fills, "events": events}
+
+
+def botrun_rows(bot: str, positions: list[dict[str, Any]], orders: list[dict[str, Any]], fills: list[dict[str, Any]], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if events:
+        return lifecycle_botruns(bot, positions, orders, fills, events)
+    return position_botruns(bot, positions, orders, fills)
+
+
+def lifecycle_botruns(bot: str, positions: list[dict[str, Any]], orders: list[dict[str, Any]], fills: list[dict[str, Any]], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    starts = [row for row in sorted(events, key=lambda row: int(row.get("ts_event") or 0)) if row.get("kind") == "executor_start"]
+    stops = [row for row in sorted(events, key=lambda row: int(row.get("ts_event") or 0)) if row.get("kind") == "executor_stop"]
+    output = []
+    stop_index = 0
+    for index, start in enumerate(starts, start=1):
+        start_ts = int(start.get("ts_event") or 0)
+        while stop_index < len(stops) and int(stops[stop_index].get("ts_event") or 0) < start_ts:
+            stop_index += 1
+        stop = stops[stop_index] if stop_index < len(stops) else None
+        if stop:
+            stop_index += 1
+        stop_ts = int(stop.get("ts_event") or 0) if stop else max((int(row.get("ts_event") or 0) for row in fills), default=start_ts)
+        run_positions = rows_between(positions, "ts_opened", start_ts, stop_ts)
+        run_orders = rows_between(orders, "ts_init", start_ts, stop_ts)
+        run_fills = rows_between(fills, "ts_event", start_ts, stop_ts)
+        pnl = sum(float(row["total_pnl"]) for row in run_positions if row["status"] == "closed")
+        fees = sum(float(row["commission"]) for row in run_fills)
+        output.append(botrun_row(bot, index, start_ts, stop_ts, str(start.get("side", "")), str((stop or {}).get("reason", "")), pnl, fees, run_positions, run_orders, run_fills))
+    return output
+
+
+def position_botruns(bot: str, positions: list[dict[str, Any]], orders: list[dict[str, Any]], fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    output = []
+    orders_by_position: dict[str, list[dict[str, Any]]] = {}
+    fills_by_position: dict[str, list[dict[str, Any]]] = {}
+    for row in orders:
+        orders_by_position.setdefault(row["position_id"], []).append(row)
+    for row in fills:
+        fills_by_position.setdefault(row["position_id"], []).append(row)
+    for index, position in enumerate([row for row in positions if row["status"] == "closed"], start=1):
+        position_id = position.get("position_id", "")
+        run_orders = orders_by_position.get(position_id, [])
+        run_fills = fills_by_position.get(position_id, [])
+        fees = sum(float(row["commission"]) for row in run_fills)
+        output.append(
+            botrun_row(
+                bot,
+                index,
+                int(position.get("ts_opened") or 0),
+                int(position.get("ts_closed") or 0),
+                position_botrun_side(position, run_orders),
+                role_from_client_order_id(str(position.get("closing_order_id", ""))),
+                float(position["total_pnl"]),
+                fees,
+                [position],
+                run_orders,
+                run_fills,
+            )
+        )
+    return output
+
+
+def position_botrun_side(position: dict[str, Any], orders: list[dict[str, Any]]) -> str:
+    side = str(position.get("side", ""))
+    if side in {"long", "short"}:
+        return side
+    for order in orders:
+        tags = order_tag_map(order)
+        if tags.get("role") == "entry" and tags.get("side") in {"long", "short"}:
+            return str(tags["side"])
+    return side
+
+
+def rows_between(rows: list[dict[str, Any]], key: str, start_ts: int, stop_ts: int) -> list[dict[str, Any]]:
+    return [row for row in rows if start_ts <= int(row.get(key) or 0) <= stop_ts]
+
+
+def botrun_row(
+    bot: str,
+    index: int,
+    start_ts: int,
+    stop_ts: int,
+    side: str,
+    reason: str,
+    pnl: float,
+    fees: float,
+    positions: list[dict[str, Any]],
+    orders: list[dict[str, Any]],
+    fills: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "bot": bot,
+        "botrun_id": f"{botrun_label(bot)}-{index}",
+        "side": side,
+        "reason": reason,
+        "ts_start": start_ts,
+        "ts_stop": stop_ts,
+        "pnl": round(pnl, 8),
+        "fees": round(fees, 8),
+        "positions": len(positions),
+        "orders": len(orders),
+        "fills": len(fills),
+    }
+
+
+def botrun_label(bot: str) -> str:
+    return "botrun"
 
 
 def order_row(bot: str, order: Any) -> dict[str, Any]:
@@ -614,6 +904,7 @@ def order_row(bot: str, order: Any) -> dict[str, Any]:
         "status": order.status.name.lower(),
         "quantity": float(order.quantity),
         "filled_qty": float(order.filled_qty),
+        "price": float(order.price) if getattr(order, "price", None) else 0.0,
         "avg_px": float(order.avg_px) if order.avg_px else 0.0,
         "tags_json": json.dumps(list(order.tags or [])),
         "ts_init": int(order.ts_init),
@@ -621,13 +912,14 @@ def order_row(bot: str, order: Any) -> dict[str, Any]:
 
 
 def position_row(bot: str, position: Any) -> dict[str, Any]:
+    position_id = str(position.id)
     return {
         "bot": bot,
-        "position_id": str(position.id),
+        "position_id": position_id,
         "strategy_id": str(position.strategy_id),
         "instrument_id": str(position.instrument_id),
         "status": "closed" if position.is_closed else "open",
-        "side": position.side.name.lower(),
+        "side": position_side(position_id, position.side.name.lower()),
         "quantity": float(position.quantity),
         "avg_px_open": float(position.avg_px_open),
         "avg_px_close": float(position.avg_px_close),
@@ -639,6 +931,16 @@ def position_row(bot: str, position: Any) -> dict[str, Any]:
         "ts_closed": int(position.ts_closed),
         "duration_ns": int(position.duration_ns),
     }
+
+
+def position_side(position_id: str, nautilus_side: str) -> str:
+    if nautilus_side != "flat":
+        return nautilus_side
+    if ":long:" in position_id:
+        return "long"
+    if ":short:" in position_id:
+        return "short"
+    return nautilus_side
 
 
 def fill_row(bot: str, event: Any) -> dict[str, Any]:
@@ -658,36 +960,172 @@ def fill_row(bot: str, event: Any) -> dict[str, Any]:
     }
 
 
-def stats_row(bot: str, positions: list[dict[str, Any]], orders: list[dict[str, Any]], fills: list[dict[str, Any]]) -> dict[str, Any]:
+def stats_row(bot: str, positions: list[dict[str, Any]], orders: list[dict[str, Any]], fills: list[dict[str, Any]], botruns: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    botruns = botruns or position_botruns(bot, positions, orders, fills)
     closed = [position for position in positions if position["status"] == "closed"]
-    pnl = sum(position["total_pnl"] for position in closed)
-    if bot == "tradebot":
-        bots = len(closed)
-        wins = sum(1 for position in closed if position["total_pnl"] >= 0)
-        losses = sum(1 for position in closed if position["total_pnl"] < 0)
-    else:
-        bots = 1 if positions or orders or fills else 0
-        wins = 1 if bots and pnl >= 0 else 0
-        losses = 1 if bots and pnl < 0 else 0
+    pnl_values = [float(row["pnl"]) for row in botruns]
+    pnl = sum(pnl_values)
+    bots = len(botruns)
+    wins = sum(1 for value in pnl_values if value > 0)
+    losses = sum(1 for value in pnl_values if value < 0)
+    flats = sum(1 for value in pnl_values if value == 0)
     denominator = STARTING_BALANCE_USDT
+    position_wins = sum(1 for position in closed if position["total_pnl"] >= 0)
+    position_losses = sum(1 for position in closed if position["total_pnl"] < 0)
+    win_values = [value for value in pnl_values if value > 0]
+    loss_values = [value for value in pnl_values if value < 0]
+    gross_profit = sum(win_values)
+    gross_loss = abs(sum(loss_values))
+    dd = drawdown_stats(pnl_values)
+    long_stats = slice_stats(botruns, "long", lambda row: row.get("side") == "long")
+    short_stats = slice_stats(botruns, "short", lambda row: row.get("side") == "short")
     return {
         "bot": bot,
         "starting_balance": STARTING_BALANCE_USDT,
         "net_pnl": round(pnl, 8),
         "net_pnl_pct": round(pnl / denominator * 100, 8),
+        "expected_value": round(mean(pnl_values), 8) if pnl_values else 0.0,
+        "gross_profit": round(gross_profit, 8),
+        "gross_loss": round(gross_loss, 8),
+        "botruns": bots,
         "bots": bots,
         "positions": len(positions),
         "closed_positions": len(closed),
         "orders": len(orders),
         "fills": len(fills),
+        "canceled_orders": sum(1 for order in orders if str(order.get("status", "")).startswith("cancel")),
         "wins": wins,
         "losses": losses,
-        "win_rate": round(wins / bots * 100, 8) if bots else 0.0,
+        "flats": flats,
+        "win_rate": round(wins / (wins + losses) * 100, 8) if wins + losses else 0.0,
+        "loss_rate": round(losses / (wins + losses) * 100, 8) if wins + losses else 0.0,
+        "avg_pnl": round(mean(pnl_values), 8) if pnl_values else 0.0,
+        "largest_pnl": round(max(pnl_values), 8) if pnl_values else 0.0,
+        "smallest_pnl": round(min(pnl_values), 8) if pnl_values else 0.0,
+        "avg_win": round(mean(win_values), 8) if win_values else 0.0,
+        "largest_win": round(max(win_values), 8) if win_values else 0.0,
+        "smallest_win": round(min(win_values), 8) if win_values else 0.0,
+        "longest_win_streak": longest_streak(pnl_values, True),
+        "avg_loss": round(mean(loss_values), 8) if loss_values else 0.0,
+        "largest_loss": round(min(loss_values), 8) if loss_values else 0.0,
+        "smallest_loss": round(max(loss_values), 8) if loss_values else 0.0,
+        "longest_loss_streak": longest_streak(pnl_values, False),
+        "position_wins": position_wins,
+        "position_losses": position_losses,
+        "position_win_rate": round(position_wins / len(closed) * 100, 8) if closed else 0.0,
+        "profit_factor": round(gross_profit / gross_loss, 8) if gross_loss else None,
+        "payoff_ratio": round((mean(win_values) if win_values else 0.0) / abs(mean(loss_values) if loss_values else 0.0), 8) if loss_values else None,
+        "max_drawdown": dd["max_drawdown"],
+        "max_drawdown_pct": dd["max_drawdown_pct"],
+        "total_drawdown": dd["total_drawdown"],
+        "avg_drawdown": dd["avg_drawdown"],
+        "longest_drawdown_streak": dd["longest_drawdown_streak"],
+        "recovery_factor": round(pnl / dd["max_drawdown"], 8) if dd["max_drawdown"] else None,
+        "sharpe_per_bot": sharpe_values(pnl_values),
+        "sharpe_ratio": sharpe_values(pnl_values),
+        **long_stats,
+        **short_stats,
     }
 
 
+def max_drawdown(closed_positions: list[dict[str, Any]]) -> tuple[float, float]:
+    return max_drawdown_values([float(position["total_pnl"]) for position in sorted(closed_positions, key=lambda row: row.get("ts_closed") or 0)])
+
+
+def max_drawdown_values(values: list[float]) -> tuple[float, float]:
+    dd = drawdown_stats(values)
+    return dd["max_drawdown"], dd["max_drawdown_pct"]
+
+
+def drawdown_stats(values: list[float]) -> dict[str, Any]:
+    equity = STARTING_BALANCE_USDT
+    peak = STARTING_BALANCE_USDT
+    drawdowns = []
+    current_streak = 0
+    longest_streak = 0
+    for value in values:
+        equity += value
+        peak = max(peak, equity)
+        drawdown = max(0.0, peak - equity)
+        drawdowns.append(drawdown)
+        current_streak = current_streak + 1 if drawdown > 0 else 0
+        longest_streak = max(longest_streak, current_streak)
+    max_dd = max(drawdowns, default=0.0)
+    positive = [value for value in drawdowns if value > 0]
+    return {
+        "max_drawdown": round(max_dd, 8),
+        "max_drawdown_pct": round(max_dd / STARTING_BALANCE_USDT * 100, 8),
+        "total_drawdown": round(sum(positive), 8),
+        "avg_drawdown": round(mean(positive), 8) if positive else 0.0,
+        "longest_drawdown_streak": longest_streak,
+    }
+
+
+def sharpe_per_bot(closed_positions: list[dict[str, Any]]) -> float:
+    return sharpe_values([float(position["total_pnl"]) for position in closed_positions])
+
+
+def sharpe_values(values: list[float]) -> float:
+    returns = [value / STARTING_BALANCE_USDT for value in values]
+    if len(returns) < 2:
+        return 0.0
+    volatility = stdev(returns)
+    if volatility == 0:
+        return 0.0
+    return round(mean(returns) / volatility * sqrt(len(returns)), 8)
+
+
+def longest_streak(values: list[float], winning: bool) -> int:
+    best = 0
+    current = 0
+    for value in values:
+        hit = value > 0 if winning else value < 0
+        current = current + 1 if hit else 0
+        best = max(best, current)
+    return best
+
+
+def slice_stats(botruns: list[dict[str, Any]], prefix: str, include: Any) -> dict[str, Any]:
+    rows = [row for row in botruns if include(row)]
+    values = [float(row["pnl"]) for row in rows]
+    wins = [value for value in values if value > 0]
+    losses = [value for value in values if value < 0]
+    gross_profit = sum(wins)
+    gross_loss = abs(sum(losses))
+    dd = drawdown_stats(values)
+    prefix = f"{prefix}_"
+    return {
+        f"{prefix}count": len(rows),
+        f"{prefix}rate": round(len(rows) / len(botruns) * 100, 8) if botruns else 0.0,
+        f"{prefix}wins": len(wins),
+        f"{prefix}losses": len(losses),
+        f"{prefix}win_rate": round(len(wins) / (len(wins) + len(losses)) * 100, 8) if wins or losses else 0.0,
+        f"{prefix}net_pnl": round(sum(values), 8),
+        f"{prefix}gross_profit": round(gross_profit, 8),
+        f"{prefix}gross_loss": round(gross_loss, 8),
+        f"{prefix}avg": round(mean(values), 8) if values else 0.0,
+        f"{prefix}largest": round(max(values), 8) if values else 0.0,
+        f"{prefix}smallest": round(min(values), 8) if values else 0.0,
+        f"{prefix}profit_factor": round(gross_profit / gross_loss, 8) if gross_loss else None,
+        f"{prefix}max_drawdown": dd["max_drawdown"],
+        f"{prefix}avg_drawdown": dd["avg_drawdown"],
+        f"{prefix}sharpe_ratio": sharpe_values(values),
+        f"{prefix}streak": longest_slice_streak(botruns, include),
+    }
+
+
+def longest_slice_streak(botruns: list[dict[str, Any]], include: Any) -> int:
+    best = 0
+    current = 0
+    for row in botruns:
+        current = current + 1 if include(row) else 0
+        best = max(best, current)
+    return best
+
+
 def write_outputs(config: RunConfig, data: MarketData, bots: dict[str, dict[str, Any]], timings: dict[str, float]) -> Path:
-    run_dir = config.result_root / f"{config.symbol.lower()}_{config.start}_{config.end}".replace(":", "")
+    prefix = f"{config.run_id}_" if config.run_id else ""
+    run_dir = config.result_root / f"{prefix}{config.symbol.lower()}_{config.start}_{config.end}".replace(":", "")
     run_dir.mkdir(parents=True, exist_ok=True)
     payload = result_payload(config, data, bots, timings)
     (run_dir / "result.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -697,27 +1135,43 @@ def write_outputs(config: RunConfig, data: MarketData, bots: dict[str, dict[str,
 
 
 def write_report_files(run_dir: Path, payload: dict[str, Any]) -> None:
-    (run_dir / "report_gridbot.html").write_text(report_html(payload, "gridbot"), encoding="utf-8")
-    (run_dir / "report_tradebot.html").write_text(report_html(payload, "tradebot"), encoding="utf-8")
-    (run_dir / "report.html").write_text(report_html(payload, "gridbot"), encoding="utf-8")
+    if len(payload["bots"]) == 1:
+        for path in run_dir.glob("report_*.html"):
+            path.unlink()
+    for filename, bot_name in report_file_plan(payload):
+        (run_dir / filename).write_text(report_html(payload, bot_name), encoding="utf-8")
+
+
+def report_file_plan(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    bot_names = list(payload["bots"])
+    if not bot_names:
+        return []
+    if len(bot_names) == 1:
+        return [("report.html", bot_names[0])]
+    return [(f"report_{bot_name}.html", bot_name) for bot_name in bot_names] + [("report.html", bot_names[0])]
 
 
 def result_payload(config: RunConfig, data: MarketData, bots: dict[str, dict[str, Any]], timings: dict[str, float]) -> dict[str, Any]:
     hourly = data.hourly.to_dicts()
-    signals_by_ts = {int(row["ts_us"]): row for row in data.signal_rows}
+    signals_by_ts = {int(row["event_ts_us"]): row for row in data.signal_rows}
     settings = chart_settings(config.candle_style, config.candle_color)
+    grid = config.executor_config or {}
+    signaler_items = signaler_chart_display(hourly, signals_by_ts, settings)
     return {
         "config": {
             "symbol": config.symbol,
+            "timeframe": config.timeframe,
             "start": config.start,
             "end": config.end,
             "data_root": str(config.data_root),
+            "quote_root": str(config.quote_root),
+            "quotes": config.quotes,
             "starting_balance": STARTING_BALANCE_USDT,
             "tradebot_risk_pct": 2.0,
-            "grid_levels": 11,
-            "grid_usable": GRID_USABLE_USDT,
-            "grid_committed": GRID_COMMITTED_USDT,
-            "hedge_note": "5000 USDT reserved but not traded in this proof.",
+            "grid_levels": int(grid.get("levels", 11)),
+            "grid_investment": float(grid.get("investment", GRID_INVESTMENT_USDT)),
+            "grid_upper_pct": float(grid.get("upper_pct", 5.0)),
+            "grid_lower_pct": float(grid.get("lower_pct", 3.0)),
             "chart_right_pad_bars": CHART_RIGHT_PAD_BARS,
             "chart_settings": settings,
         },
@@ -732,63 +1186,238 @@ def result_payload(config: RunConfig, data: MarketData, bots: dict[str, dict[str
                     "low": row["low"],
                     "close": row["close"],
                     "volume": row["volume"],
-                    "ts_us": row["ts_us"],
+                    "open_time_us": row["open_time_us"],
+                    "close_time_us": row["close_time_us"],
+                    "event_ts_us": row["event_ts_us"],
                 }
                 for row in hourly
             ],
             "candles": [[row["open"], row["close"], row["low"], row["high"]] for row in hourly],
-            "indicators": indicator_display(hourly, signals_by_ts, settings),
-            "signals": signal_markers(hourly, signals_by_ts),
-            "bots": {name: bot_display(bot, hourly) for name, bot in bots.items()},
+            "bots": {name: bot_display(bot, hourly, signaler_items) for name, bot in bots.items()},
         },
         "bots": bots,
     }
 
 
 def chart_categories(hourly: list[dict[str, Any]]) -> list[str]:
-    categories = [chart_time(int(row["ts_us"]) // 1000) for row in hourly]
-    last_us = int(hourly[-1]["ts_us"])
-    categories.extend(chart_time((last_us + CHART_BAR_US * index) // 1000) for index in range(1, CHART_RIGHT_PAD_BARS + 1))
+    categories = [chart_time_us(int(row["open_time_us"])) for row in hourly]
+    last_open_us = int(hourly[-1]["open_time_us"])
+    categories.extend(chart_time((last_open_us + CHART_BAR_US * index) // 1000) for index in range(1, CHART_RIGHT_PAD_BARS + 1))
     return categories
 
 
 def indicator_display(hourly: list[dict[str, Any]], signals_by_ts: dict[int, dict[str, Any]], settings: dict[str, Any]) -> list[dict[str, Any]]:
-    colors = settings["indicators"]
     return [
-        {"name": "EMA 9", "color": colors["ema9Color"], "data": [round_or_none(signals_by_ts[int(row["ts_us"])]["ema_9"]) for row in hourly]},
-        {"name": "EMA 21", "color": colors["ema21Color"], "data": [round_or_none(signals_by_ts[int(row["ts_us"])]["ema_21"]) for row in hourly]},
-        {"name": "EMA 200 4h", "color": colors["ema200Color"], "data": [round_or_none(signals_by_ts[int(row["ts_us"])]["ema_200_4h"]) for row in hourly]},
+        {"name": "EMA 9", "style_name": "ema9", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_9"]) for row in hourly]},
+        {"name": "EMA 21", "style_name": "ema21", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_21"]) for row in hourly]},
+        {"name": "EMA 200 4h", "style_name": "ema200", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_200_4h"]) for row in hourly]},
     ]
 
 
-def signal_markers(hourly: list[dict[str, Any]], signals_by_ts: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+def signaler_chart_display(hourly: list[dict[str, Any]], signals_by_ts: dict[int, dict[str, Any]], settings: dict[str, Any]) -> list[dict[str, Any]]:
+    items = [line_item(line["name"], line["data"], style_name=line["style_name"], smooth=True) for line in indicator_display(hourly, signals_by_ts, settings)]
+    crosses = cross_markers(hourly, signals_by_ts)
+    items.append(marker_item("Bull Cross", crosses, "bull_cross", "bull_cross"))
+    items.append(marker_item("Bear Cross", crosses, "bear_cross", "bear_cross"))
+    return items
+
+
+def cross_markers(hourly: list[dict[str, Any]], signals_by_ts: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
     markers = []
     for index, row in enumerate(hourly):
-        signal = signals_by_ts[int(row["ts_us"])]["signal"]
-        if signal not in {"long", "short"}:
+        signal_row = signals_by_ts[int(row["event_ts_us"])]
+        cross = signal_row.get("cross", "")
+        if cross not in {"long", "short"}:
             continue
-        price = row["low"] * 0.995 if signal == "long" else row["high"] * 1.005
+        ema_9 = signal_row["ema_9"]
+        ema_21 = signal_row["ema_21"]
+        if ema_9 is None or ema_21 is None:
+            continue
         markers.append(
             {
-                "name": "bull signal" if signal == "long" else "bear signal",
-                "kind": "bull" if signal == "long" else "bear",
-                "value": [index, round(price, 2)],
-                "reason": f"ema_cross_{signal}",
-                "time": chart_time(int(row["ts_us"]) // 1000),
+                "name": "bull cross" if cross == "long" else "bear cross",
+                "kind": "bull_cross" if cross == "long" else "bear_cross",
+                "value": [index, round((float(ema_9) + float(ema_21)) / 2, 2)],
+                "time": chart_time_us(int(row["open_time_us"])),
+                "event_time": chart_time_us(int(row["event_ts_us"])),
             }
         )
     return markers
 
 
-def bot_display(bot: dict[str, Any], hourly: list[dict[str, Any]]) -> dict[str, Any]:
-    timestamps = [int(row["ts_us"]) // 1000 for row in hourly]
+def bot_display(bot: dict[str, Any], hourly: list[dict[str, Any]], signaler_items: list[dict[str, Any]]) -> dict[str, Any]:
+    timestamps = [int(row["open_time_us"]) for row in hourly]
     return {
         "positions": bot["positions"],
         "orders": bot["orders"],
         "fills": bot["fills"],
-        "markers": order_markers(bot["fills"], timestamps),
+        "chart_display": [*signaler_items, *executor_chart_display(bot, timestamps)],
         "equity": equity_curve(bot, hourly),
     }
+
+
+def executor_chart_display(bot: dict[str, Any], open_times_us: list[int]) -> list[dict[str, Any]]:
+    signals = executor_signal_markers(bot, open_times_us)
+    markers = order_markers(bot["fills"], open_times_us)
+    items = overlay_items(chart_overlays(bot, open_times_us))
+    items.append(marker_item("Bull Signal", signals, "bull", "bull_signal"))
+    items.append(marker_item("Bear Signal", signals, "bear", "bear_signal"))
+    items.append(marker_item("Entry", markers, "entry", "entry"))
+    items.append(marker_item("Exit Profit", markers, "exit_profit", "exit_profit"))
+    items.append(marker_item("Exit Loss", markers, "exit_loss", "exit_loss"))
+    return items
+
+
+def line_item(name: str, data: list[Any], *, style_name: str = "", smooth: bool = False) -> dict[str, Any]:
+    item: dict[str, Any] = {"kind": "line", "name": name, "data": data, "smooth": smooth}
+    if style_name:
+        item["style_name"] = style_name
+    return item
+
+
+def marker_item(name: str, markers: list[dict[str, Any]], marker_kind: str, style_name: str) -> dict[str, Any]:
+    return {
+        "kind": "marker",
+        "name": name,
+        "style_name": style_name,
+        "data": [row for row in markers if row["kind"] == marker_kind],
+    }
+
+
+def overlay_items(overlays: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    items = [
+        {"kind": "box", "name": "Overlay Box", "points": box["points"], "style_name": box.get("style", "default")}
+        for box in overlays["boxes"]
+    ]
+    items.extend(line_item("Overlay Line", line["points"], style_name=line.get("style", "default")) for line in overlays["lines"])
+    return items
+
+
+def executor_signal_markers(bot: dict[str, Any], open_times_us: list[int]) -> list[dict[str, Any]]:
+    if bot["stats"]["bot"] == "gridbot":
+        return grid_signal_markers(bot, open_times_us)
+    if bot["stats"]["bot"] == "tradebot":
+        return trade_signal_markers(bot, open_times_us)
+    return []
+
+
+def grid_signal_markers(bot: dict[str, Any], open_times_us: list[int]) -> list[dict[str, Any]]:
+    markers = []
+    for row in bot.get("events", []):
+        if row.get("kind") != "executor_start":
+            continue
+        side = str(row.get("side", ""))
+        if side not in {"long", "short"}:
+            continue
+        ts_us = int(row["ts_event"]) // 1000
+        price = float(row.get("entry") or (float(row.get("upper", 0)) + float(row.get("lower", 0))) / 2)
+        markers.append(executor_signal_marker(side, bucket_index(open_times_us, ts_us), price, ts_us))
+    return markers
+
+
+def trade_signal_markers(bot: dict[str, Any], open_times_us: list[int]) -> list[dict[str, Any]]:
+    markers = []
+    for row in bot["orders"]:
+        tags = order_tag_map(row)
+        if tags.get("role") != "entry" or not tags.get("signal"):
+            continue
+        side = tags.get("side", "")
+        if side not in {"long", "short"}:
+            continue
+        ts_us = int(row["ts_init"]) // 1000
+        price = tag_float(tags, "entry") or float(row.get("price") or 0)
+        markers.append(executor_signal_marker(side, bucket_index(open_times_us, ts_us), price, ts_us))
+    return markers
+
+
+def executor_signal_marker(side: str, index: int, price: float, ts_us: int) -> dict[str, Any]:
+    return {
+        "name": "bull signal" if side == "long" else "bear signal",
+        "kind": "bull" if side == "long" else "bear",
+        "value": [index, round(price, 2)],
+        "reason": f"executor_{side}",
+        "time": chart_time_us(ts_us),
+    }
+
+
+def chart_overlays(bot: dict[str, Any], open_times_us: list[int]) -> dict[str, list[dict[str, Any]]]:
+    if bot["stats"]["bot"] == "tradebot":
+        return trade_overlays(bot, open_times_us)
+    if bot["stats"]["bot"] != "gridbot":
+        return empty_overlays()
+    return grid_overlays(bot, open_times_us)
+
+
+def empty_overlays() -> dict[str, list[dict[str, Any]]]:
+    return {"boxes": [], "lines": []}
+
+
+def trade_overlays(bot: dict[str, Any], open_times_us: list[int]) -> dict[str, list[dict[str, Any]]]:
+    boxes = []
+    lines = []
+    orders_by_position = {row["position_id"]: row for row in bot["orders"] if order_tag_map(row).get("role") == "entry"}
+    for position in bot["positions"]:
+        if position["status"] != "closed":
+            continue
+        entry_order = orders_by_position.get(position["position_id"])
+        if entry_order is None:
+            continue
+        tags = order_tag_map(entry_order)
+        side = tags.get("side", position.get("side", ""))
+        entry = tag_float(tags, "entry")
+        tp = tag_float(tags, "tp")
+        sl = tag_float(tags, "sl")
+        if entry <= 0 or tp <= 0 or sl <= 0:
+            continue
+        start_index = bucket_index(open_times_us, int(position["ts_opened"]) // 1000)
+        end_index = bucket_index(open_times_us, int(position["ts_closed"]) // 1000)
+        boxes.append({"style": side if side in {"long", "short"} else "default", "points": box_points(start_index, end_index, min(tp, sl), max(tp, sl))})
+        lines.append({"style": "entry", "points": [[start_index, entry], [end_index, entry]]})
+    return {"boxes": boxes, "lines": lines}
+
+
+def grid_overlays(bot: dict[str, Any], open_times_us: list[int]) -> dict[str, list[dict[str, Any]]]:
+    events = sorted(bot.get("events", []), key=lambda row: int(row.get("ts_event") or 0))
+    boxes = []
+    lines = []
+    starts = [row for row in events if row.get("kind") == "executor_start"]
+    stops = [row for row in events if row.get("kind") == "executor_stop"]
+    fallback_ns = max((int(row.get("ts_init") or 0) for row in bot["orders"]), default=0)
+    for index, start in enumerate(starts):
+        start_ns = int(start["ts_event"])
+        next_start_ns = int(starts[index + 1]["ts_event"]) if index + 1 < len(starts) else None
+        stop_ns = next((int(row["ts_event"]) for row in stops if int(row["ts_event"]) > start_ns and (next_start_ns is None or int(row["ts_event"]) <= next_start_ns)), None)
+        end_ns = stop_ns or next_start_ns or fallback_ns or start_ns
+        side = str(start.get("side", ""))
+        levels = [round(float(level), 2) for level in start.get("levels", [])]
+        if len(levels) < 2:
+            continue
+        start_index = bucket_index(open_times_us, start_ns // 1000)
+        end_index = bucket_index(open_times_us, end_ns // 1000)
+        style = side if side in {"long", "short"} else "default"
+        boxes.append({"style": style, "points": box_points(start_index, end_index, min(levels), max(levels))})
+        lines.extend({"style": style, "points": [[start_index, level], [end_index, level]]} for level in levels)
+    return {"boxes": boxes, "lines": lines}
+
+
+def tag_float(tags: dict[str, str], key: str) -> float:
+    try:
+        return float(tags.get(key, "0") or 0)
+    except ValueError:
+        return 0.0
+
+
+def box_points(start_index: int, end_index: int, lower: float, upper: float) -> list[list[float]]:
+    return [[start_index, lower], [end_index, lower], [end_index, upper], [start_index, upper], [start_index, lower]]
+
+
+def order_tag_map(row: dict[str, Any]) -> dict[str, str]:
+    output: dict[str, str] = {}
+    for tag in json.loads(row.get("tags_json") or "[]"):
+        if ":" in tag:
+            key, value = tag.split(":", 1)
+            output[key] = value
+    return output
 
 
 def order_markers(fills: list[dict[str, Any]], timestamps: list[int]) -> list[dict[str, Any]]:
@@ -796,7 +1425,7 @@ def order_markers(fills: list[dict[str, Any]], timestamps: list[int]) -> list[di
     pnl_by_position = fill_pnl_by_position(fills)
     for fill in fills:
         ts_ms = fill["ts_event"] // 1_000_000
-        index = nearest_index(timestamps, ts_ms)
+        index = bucket_index(timestamps, ts_ms * 1000)
         role = role_from_client_order_id(fill["client_order_id"])
         markers.append(
             {
@@ -844,7 +1473,7 @@ def equity_curve(bot: dict[str, Any], hourly: list[dict[str, Any]]) -> dict[str,
     balance_values: list[float] = []
     equity_values: list[float] = []
     for row in hourly:
-        ts_ns = int(row["ts_us"]) * 1000
+        ts_ns = int(row["event_ts_us"]) * 1000
         while fill_index < len(fills) and fills[fill_index]["ts_event"] <= ts_ns:
             fill = fills[fill_index]
             qty = float(fill["last_qty"])
@@ -866,8 +1495,9 @@ def equity_curve(bot: dict[str, Any], hourly: list[dict[str, Any]]) -> dict[str,
     return {"balance": balance_values, "equity": equity_values}
 
 
-def report_links_html(bot_name: str) -> str:
-    links = [("gridbot", "GridBot"), ("tradebot", "TradeBot")]
+def report_links_html(payload: dict[str, Any], bot_name: str) -> str:
+    labels = {"gridbot": "GridBot", "tradebot": "TradeBot"}
+    links = [(bot, labels.get(bot, bot)) for bot in payload["bots"]]
     return " ".join(
         f'<a class="report-link {"active" if bot == bot_name else ""}" href="report_{bot}.html">{label}</a>'
         for bot, label in links
@@ -882,6 +1512,11 @@ def metric_tone(value: float) -> str:
     return ""
 
 
+def duration_days(start: str, end: str) -> str:
+    days = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).days
+    return f"{days:,} days"
+
+
 def summary_row(label: str, value: str, tone: str = "") -> str:
     return f'<div class="summary-row"><span class="summary-label">{label}</span><span class="summary-value {tone}">{value}</span></div>'
 
@@ -893,12 +1528,12 @@ def summary_card(title: str, rows: list[tuple[str, str, str]]) -> str:
 
 def summary_cards_html(payload: dict[str, Any], bot_name: str) -> str:
     stats = payload["stats"][bot_name]
-    timing = payload.get("timing_seconds", {})
-    bots = max(int(stats.get("bots", stats["closed_positions"])), 0)
+    botruns = max(int(stats.get("botruns", stats.get("bots", stats["closed_positions"]))), 0)
     orders = max(int(stats["orders"]), 0)
     fills = max(int(stats["fills"]), 0)
-    avg_pnl = stats["net_pnl"] / bots if bots else 0.0
-    fills_per_order = fills / orders if orders else 0.0
+    profit_factor = stats.get("profit_factor")
+    recovery_factor = stats.get("recovery_factor")
+    payoff_ratio = stats.get("payoff_ratio")
     pnl_tone = metric_tone(float(stats["net_pnl"]))
     return '<div class="summary-grid">' + "".join(
         [
@@ -908,38 +1543,99 @@ def summary_cards_html(payload: dict[str, Any], bot_name: str) -> str:
                     ("Bot", bot_name, ""),
                     ("Symbol", payload["config"]["symbol"], ""),
                     ("Window", f'{payload["config"]["start"]} -> {payload["config"]["end"]}', ""),
+                    ("Duration", duration_days(payload["config"]["start"], payload["config"]["end"]), ""),
                     ("Candles", f'{len(payload["chart"]["ohlcv"]):,}', ""),
+                ],
+            ),
+            summary_card(
+                "Statistics",
+                [
+                    ("Botruns", f'{botruns:,}', ""),
+                    ("Positions", f'{stats["positions"]:,}', ""),
+                    ("Orders", f'{orders:,}', ""),
+                    ("Fills", f'{fills:,}', ""),
+                    ("Cancellations", f'{int(stats.get("canceled_orders", 0)):,}', ""),
                 ],
             ),
             summary_card(
                 "Performance",
                 [
-                    ("Bots", f'{stats.get("bots", stats["closed_positions"]):,}', ""),
-                    ("Positions", f'{stats["positions"]:,}', ""),
-                    ("Orders", f'{orders:,}', ""),
-                    ("Fills", f'{fills:,}', ""),
+                    ("Net Profit", f'{float(stats["net_pnl"]):,.2f}', pnl_tone),
+                    ("Gross Profit", f'{float(stats.get("gross_profit", 0.0)):,.2f}', "positive"),
+                    ("Gross Loss", f'{float(stats.get("gross_loss", 0.0)):,.2f}', "negative"),
+                    ("Expected Value", f'{float(stats.get("expected_value", stats.get("avg_pnl", 0.0))):,.2f}', metric_tone(float(stats.get("expected_value", stats.get("avg_pnl", 0.0))))),
+                    ("Profit Factor", f"{float(profit_factor):.2f}" if profit_factor is not None else "n/a", ""),
+                    ("Sharpe Ratio", f'{float(stats.get("sharpe_ratio", stats.get("sharpe_per_bot", 0.0))):.2f}', metric_tone(float(stats.get("sharpe_ratio", stats.get("sharpe_per_bot", 0.0))))),
+                    ("Recovery Factor", f"{float(recovery_factor):.2f}" if recovery_factor is not None else "n/a", ""),
                 ],
             ),
             summary_card(
-                "Ratios",
+                "Win/Loss",
                 [
-                    ("Win Rate", f'{stats["win_rate"]:.2f}%', metric_tone(float(stats["win_rate"]) - 50)),
-                    ("Avg PnL", f'{avg_pnl:,.2f}', metric_tone(avg_pnl)),
-                    ("Fills / Order", f'{fills_per_order:.2f}', ""),
-                    ("Runtime", f'{float(timing.get("total", 0.0)):.3f}s', ""),
+                    ("Win %", f'{stats["win_rate"]:.2f}%', metric_tone(float(stats["win_rate"]) - 50)),
+                    ("Loss %", f'{float(stats.get("loss_rate", 100 - stats["win_rate"])):.2f}%', "negative"),
+                    ("Wins", f'{stats["wins"]:,}', "positive"),
+                    ("Losses", f'{stats["losses"]:,}', "negative"),
+                    ("Flats", f'{int(stats.get("flats", 0)):,}', ""),
+                    ("Payoff Ratio", f"{float(payoff_ratio):.2f}" if payoff_ratio is not None else "n/a", ""),
                 ],
             ),
             summary_card(
-                "PnL / Win Rate",
+                "Wins",
                 [
-                    ("Net PnL", f'{stats["net_pnl"]:,.2f}', pnl_tone),
-                    ("PnL %", f'{stats["net_pnl_pct"]:.4f}%', pnl_tone),
-                    ("Win Rate", f'{stats["win_rate"]:.2f}%', metric_tone(float(stats["win_rate"]) - 50)),
-                    ("Start", f'{payload["config"]["starting_balance"]:,.2f}', ""),
+                    ("Wins", f'{stats["wins"]:,}', "positive"),
+                    ("Net Profit", f'{float(stats.get("gross_profit", 0.0)):,.2f}', "positive"),
+                    ("Average Win Size", f'{float(stats.get("avg_win", 0.0)):,.2f}', "positive"),
+                    ("Largest Win Size", f'{float(stats.get("largest_win", 0.0)):,.2f}', "positive"),
+                    ("Smallest Win Size", f'{float(stats.get("smallest_win", 0.0)):,.2f}', "positive"),
+                    ("Longest Win Streak", f'{int(stats.get("longest_win_streak", 0)):,}', "positive"),
                 ],
             ),
-            summary_card("Wins", [("Wins", f'{stats["wins"]:,}', "positive"), ("Winning %", f'{stats["win_rate"]:.2f}%', "positive")]),
-            summary_card("Losses", [("Losses", f'{stats["losses"]:,}', "negative"), ("Losing %", f'{100 - stats["win_rate"]:.2f}%', "negative")]),
+            summary_card(
+                "Losses",
+                [
+                    ("Losses", f'{stats["losses"]:,}', "negative"),
+                    ("Net Loss", f'{float(stats.get("gross_loss", 0.0)):,.2f}', "negative"),
+                    ("Average Loss Size", f'{float(stats.get("avg_loss", 0.0)):,.2f}', "negative"),
+                    ("Largest Loss Size", f'{float(stats.get("largest_loss", 0.0)):,.2f}', "negative"),
+                    ("Smallest Loss Size", f'{float(stats.get("smallest_loss", 0.0)):,.2f}', "negative"),
+                    ("Longest Loss Streak", f'{int(stats.get("longest_loss_streak", 0)):,}', "negative"),
+                ],
+            ),
+            summary_card(
+                "Long",
+                [
+                    ("Longs", f'{int(stats.get("long_count", 0)):,}', ""),
+                    ("Win %", f'{float(stats.get("long_win_rate", 0.0)):.2f}%', metric_tone(float(stats.get("long_win_rate", 0.0)) - 50)),
+                    ("Net Profit", f'{float(stats.get("long_net_pnl", 0.0)):,.2f}', metric_tone(float(stats.get("long_net_pnl", 0.0)))),
+                    ("Average Profit", f'{float(stats.get("long_avg", 0.0)):,.2f}', metric_tone(float(stats.get("long_avg", 0.0)))),
+                    ("Max DD", f'{float(stats.get("long_max_drawdown", 0.0)):,.2f}', "negative" if float(stats.get("long_max_drawdown", 0.0)) > 0 else ""),
+                    ("Profit Factor", f'{float(stats["long_profit_factor"]):.2f}' if stats.get("long_profit_factor") is not None else "n/a", ""),
+                    ("Sharpe Ratio", f'{float(stats.get("long_sharpe_ratio", 0.0)):.2f}', metric_tone(float(stats.get("long_sharpe_ratio", 0.0)))),
+                ],
+            ),
+            summary_card(
+                "Short",
+                [
+                    ("Shorts", f'{int(stats.get("short_count", 0)):,}', ""),
+                    ("Win %", f'{float(stats.get("short_win_rate", 0.0)):.2f}%', metric_tone(float(stats.get("short_win_rate", 0.0)) - 50)),
+                    ("Net Profit", f'{float(stats.get("short_net_pnl", 0.0)):,.2f}', metric_tone(float(stats.get("short_net_pnl", 0.0)))),
+                    ("Average Profit", f'{float(stats.get("short_avg", 0.0)):,.2f}', metric_tone(float(stats.get("short_avg", 0.0)))),
+                    ("Max DD", f'{float(stats.get("short_max_drawdown", 0.0)):,.2f}', "negative" if float(stats.get("short_max_drawdown", 0.0)) > 0 else ""),
+                    ("Profit Factor", f'{float(stats["short_profit_factor"]):.2f}' if stats.get("short_profit_factor") is not None else "n/a", ""),
+                    ("Sharpe Ratio", f'{float(stats.get("short_sharpe_ratio", 0.0)):.2f}', metric_tone(float(stats.get("short_sharpe_ratio", 0.0)))),
+                ],
+            ),
+            summary_card(
+                "Drawdown",
+                [
+                    ("Max Drawdown", f'{float(stats.get("max_drawdown", 0.0)):,.2f}', "negative" if float(stats.get("max_drawdown", 0.0)) > 0 else ""),
+                    ("Max DD %", f'{float(stats.get("max_drawdown_pct", 0.0)):.4f}%', "negative" if float(stats.get("max_drawdown_pct", 0.0)) > 0 else ""),
+                    ("Total DD", f'{float(stats.get("total_drawdown", 0.0)):,.2f}', "negative" if float(stats.get("total_drawdown", 0.0)) > 0 else ""),
+                    ("Average DD", f'{float(stats.get("avg_drawdown", 0.0)):,.2f}', "negative" if float(stats.get("avg_drawdown", 0.0)) > 0 else ""),
+                    ("Longest DD Streak", f'{int(stats.get("longest_drawdown_streak", 0)):,}', "negative" if int(stats.get("longest_drawdown_streak", 0)) > 0 else ""),
+                ],
+            ),
         ]
     ) + "</div>"
 
@@ -952,8 +1648,10 @@ def chart_legend_html(payload: dict[str, Any], bot_name: str) -> str:
         ("EMA 9", settings["indicators"]["ema9Color"], "line"),
         ("EMA 21", settings["indicators"]["ema21Color"], "line"),
         ("EMA 200 4h", settings["indicators"]["ema200Color"], "line"),
-        ("Bull Signal", settings["signals"]["bullColor"], "diamond"),
-        ("Bear Signal", settings["signals"]["bearColor"], "diamond"),
+        ("Bull Cross", settings["signals"]["bullColor"], "dot"),
+        ("Bear Cross", settings["signals"]["bearColor"], "dot"),
+        ("Bull Signal", settings["signals"]["bullColor"], "arrow-up"),
+        ("Bear Signal", settings["signals"]["bearColor"], "arrow-down"),
         ("Entry", settings["fills"]["entryColor"], "dot"),
         ("Exit Profit", settings["fills"]["exitProfitColor"], "dot"),
         ("Exit Loss", settings["fills"]["exitLossColor"], "dot"),
@@ -967,7 +1665,7 @@ def chart_legend_html(payload: dict[str, Any], bot_name: str) -> str:
 
 def initial_readout_html(payload: dict[str, Any]) -> str:
     row = payload["chart"]["ohlcv"][-1]
-    when = chart_time(int(row["ts_us"]) // 1000)
+    when = chart_time_us(int(row["open_time_us"]))
     tone = "is-up" if float(row["close"]) >= float(row["open"]) else "is-down"
     return "".join(
         [
@@ -1172,6 +1870,7 @@ const payload = __CHART_JSON__;
 const c = payload.chart;
 const botName = "__BOT_NAME__";
 const bot = c.bots[botName];
+const chartItems = bot.chart_display || [];
 const chartSettings = payload.config.chart_settings;
 const chartReadout = document.getElementById("chart-readout");
 
@@ -1196,13 +1895,23 @@ function chart_index(params) {
 }
 
 function chart_axis_time(value, index) {
+  const tick = chart_axis_tick(value);
+  if (!tick) return String(value || "");
+  const previous = Number(index) > 0 ? chart_axis_tick(c.categories[Number(index) - 1]) : null;
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if (previous && tick.year !== previous.year) return tick.year;
+  if (!previous || tick.month !== previous.month || tick.day === "01") return months[Number(tick.month) - 1];
+  if (tick.date !== previous.date) return String(Number(tick.day));
+  return tick.time;
+}
+
+function chart_axis_tick(value) {
   const text = String(value || "");
   const parts = text.split(" ");
-  if (parts.length !== 2) return text;
-  const previous = index > 0 ? String(c.categories[index - 1] || "").split(" ")[0] : "";
-  const day = parts[0];
-  if (index === 0 || previous !== day || parts[1] === "00:00" || parts[1] === "01:00") return day.slice(5);
-  return parts[1];
+  if (parts.length !== 2) return null;
+  const date = parts[0].split("-");
+  if (date.length !== 3) return null;
+  return { year: date[0], month: date[1], day: date[2], date: parts[0], time: parts[1] };
 }
 
 function readout_part(key, value, cls = "") {
@@ -1265,6 +1974,59 @@ function chart_add_volume(series) {
     barWidth: "60%",
     silent: true,
     z: 1
+  });
+}
+
+function chart_overlay_style(name, kind) {
+  const styles = chartSettings.overlays || {};
+  const style = styles[name] || styles.default || {};
+  const color = style.color || "#94a3b8";
+  return {
+    color,
+    width: kind === "box" ? (style.boxWidth ?? 1.2) : (style.lineWidth ?? 0.8),
+    opacity: kind === "box" ? (style.boxOpacity ?? 0.75) : (style.lineOpacity ?? 0.35),
+    dash: styles.dash || "dashed",
+  };
+}
+
+function chart_line_style(item) {
+  const indicators = chartSettings.indicators || {};
+  const indicatorStyles = {
+    ema9: indicators.ema9Color || "#f59e0b",
+    ema21: indicators.ema21Color || "#06b6d4",
+    ema200: indicators.ema200Color || "#a855f7",
+  };
+  if (indicatorStyles[item.style_name]) {
+    return { color: indicatorStyles[item.style_name], width: 1.4, dash: "solid", opacity: 1 };
+  }
+  return chart_overlay_style(item.style_name || "default", "line");
+}
+
+function chart_marker_style(item) {
+  const styles = {
+    bull_cross: { color: chartSettings.signals.bullColor, symbol: "circle", size: 7, rotate: 0 },
+    bear_cross: { color: chartSettings.signals.bearColor, symbol: "circle", size: 7, rotate: 0 },
+    bull_signal: { color: chartSettings.signals.bullColor, symbol: "triangle", size: 13, rotate: 0 },
+    bear_signal: { color: chartSettings.signals.bearColor, symbol: "triangle", size: 13, rotate: 180 },
+    entry: { color: chartSettings.fills.entryColor, symbol: "circle", size: 9, rotate: 0 },
+    exit_profit: { color: chartSettings.fills.exitProfitColor, symbol: "circle", size: 19, rotate: 0 },
+    exit_loss: { color: chartSettings.fills.exitLossColor, symbol: "circle", size: 19, rotate: 0 },
+  };
+  return styles[item.style_name] || { color: "#94a3b8", symbol: "circle", size: 11, rotate: 0 };
+}
+
+function chart_add_dashed_line(series, name, data, style, closeShape = false) {
+  const points = closeShape && data.length ? data.concat([data[0]]) : data;
+  series.push({
+    name,
+    type: "line",
+    data: points,
+    xAxisIndex: 0,
+    yAxisIndex: 0,
+    showSymbol: false,
+    silent: true,
+    lineStyle: { color: style.color, width: style.width, type: style.dash, opacity: style.opacity },
+    z: 6
   });
 }
 
@@ -1333,13 +2095,14 @@ function chart_add_lines(series, lines) {
   });
 }
 
-function chart_add_markers(series, name, markers, color, symbol = "circle") {
+function chart_add_markers(series, name, markers, color, symbol = "circle", size = 15, rotate = 0) {
   series.push({
     name,
     type: "scatter",
     data: markers,
     symbol,
-    symbolSize: symbol === "diamond" ? 13 : 15,
+    symbolSize: marker_size(symbol, size),
+    symbolRotate: rotate,
     xAxisIndex: 0,
     yAxisIndex: 0,
     itemStyle: symbol === "circle"
@@ -1349,8 +2112,34 @@ function chart_add_markers(series, name, markers, color, symbol = "circle") {
   });
 }
 
+function marker_size(symbol, size) {
+  if (symbol === "diamond") return 13;
+  if (symbol === "triangle") return 13;
+  return size;
+}
+
 function markers_by_kind(markers, kind) {
   return markers.filter((marker) => marker.kind === kind);
+}
+
+function chart_add_item(series, item) {
+  if (item.kind === "line") {
+    const style = chart_line_style(item);
+    if (style.dash && style.dash !== "solid") {
+      chart_add_dashed_line(series, item.name, item.data, style);
+    } else {
+      chart_add_lines(series, [{ name: item.name, data: item.data, color: style.color, smooth: item.smooth }]);
+    }
+  } else if (item.kind === "marker") {
+    const style = chart_marker_style(item);
+    chart_add_markers(series, item.name, item.data, style.color, style.symbol, style.size, style.rotate || 0);
+  } else if (item.kind === "box") {
+    chart_add_dashed_line(series, item.name, item.points, chart_overlay_style(item.style_name || "default", "box"), true);
+  }
+}
+
+function chart_add_items(series, items) {
+  (items || []).forEach((item) => chart_add_item(series, item));
 }
 
 function chart_create() {
@@ -1358,12 +2147,7 @@ function chart_create() {
   const series = [];
   chart_add_candles(series);
   chart_add_volume(series);
-  chart_add_lines(series, c.indicators);
-  chart_add_markers(series, "Bull Signal", markers_by_kind(c.signals, "bull"), chartSettings.signals.bullColor, "diamond");
-  chart_add_markers(series, "Bear Signal", markers_by_kind(c.signals, "bear"), chartSettings.signals.bearColor, "diamond");
-  chart_add_markers(series, "Entry", markers_by_kind(bot.markers, "entry"), chartSettings.fills.entryColor);
-  chart_add_markers(series, "Exit Profit", markers_by_kind(bot.markers, "exit_profit"), chartSettings.fills.exitProfitColor);
-  chart_add_markers(series, "Exit Loss", markers_by_kind(bot.markers, "exit_loss"), chartSettings.fills.exitLossColor);
+  chart_add_items(series, chartItems);
   chart_add_equity(series);
 
   chart.setOption({
@@ -1384,7 +2168,7 @@ function chart_create() {
   xAxis: [
     { type: "category", data: c.categories, axisLabel: { show: false }, axisTick: { show: false } },
     { type: "category", gridIndex: 1, data: c.categories, axisLabel: { show: false }, axisTick: { show: false } },
-    { type: "category", gridIndex: 2, data: c.categories, axisLabel: { color: "#9ca3af", formatter: chart_axis_time }, axisTick: { show: false } }
+    { type: "category", gridIndex: 2, data: c.categories, axisLabel: { color: "#9ca3af", interval: "auto", formatter: chart_axis_time }, axisTick: { show: false } }
   ],
   yAxis: [
     { scale: true, position: "right", axisLabel: { color: "#9ca3af" }, splitLine: { show: false } },
@@ -1421,7 +2205,7 @@ document.querySelectorAll(".tab-button").forEach((button) => {
         html.replace("__CHART_JSON__", chart_json)
         .replace("__BOT_NAME__", bot_name)
         .replace("__BOT_TITLE__", bot_title)
-        .replace("__REPORT_LINKS__", report_links_html(bot_name))
+        .replace("__REPORT_LINKS__", report_links_html(payload, bot_name))
         .replace("__SUMMARY_CARDS__", summary_cards_html(payload, bot_name))
         .replace("__CHART_LEGEND__", chart_legend_html(payload, bot_name))
         .replace("__INITIAL_READOUT__", initial_readout_html(payload))
@@ -1438,6 +2222,7 @@ def write_sqlite(path: Path, bots: dict[str, dict[str, Any]], stats: dict[str, A
         conn.execute("create table positions (bot text, position_id text, json text not null)")
         conn.execute("create table orders (bot text, client_order_id text, position_id text, json text not null)")
         conn.execute("create table fills (bot text, trade_id text, client_order_id text, position_id text, json text not null)")
+        conn.execute("create table events (bot text, kind text, ts_event integer, json text not null)")
         conn.execute("create table timing (name text primary key, seconds real not null)")
         for bot, row in stats.items():
             conn.execute("insert into stats values (?, ?)", (bot, json.dumps(row)))
@@ -1448,6 +2233,8 @@ def write_sqlite(path: Path, bots: dict[str, dict[str, Any]], stats: dict[str, A
                 conn.execute("insert into orders values (?, ?, ?, ?)", (bot, row["client_order_id"], row["position_id"], json.dumps(row)))
             for row in output["fills"]:
                 conn.execute("insert into fills values (?, ?, ?, ?, ?)", (bot, row["trade_id"], row["client_order_id"], row["position_id"], json.dumps(row)))
+            for row in output.get("events", []):
+                conn.execute("insert into events values (?, ?, ?, ?)", (bot, row.get("kind", ""), int(row.get("ts_event") or 0), json.dumps(row)))
         for name, seconds in timings.items():
             conn.execute("insert into timing values (?, ?)", (name, seconds))
         conn.commit()
@@ -1479,6 +2266,16 @@ def chart_time(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
+def chart_time_us(ts_us: int) -> str:
+    return chart_time(ts_us // 1000)
+
+
+def bucket_index(timestamps_us: list[int], ts_us: int) -> int:
+    if not timestamps_us:
+        return 0
+    return max(0, min(bisect_right(timestamps_us, ts_us) - 1, len(timestamps_us) - 1))
+
+
 def nearest_index(timestamps: list[int], ts_ms: int) -> int:
     if not timestamps:
         return 0
@@ -1494,6 +2291,8 @@ def role_from_client_order_id(value: str) -> str:
         return "upper_bound"
     if "lower_bound" in value:
         return "lower_bound"
+    if "run_end" in value:
+        return "run_end"
     if "tp" in value:
         return "tp"
     if "sl" in value:

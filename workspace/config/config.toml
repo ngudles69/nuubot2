@@ -1,0 +1,11 @@
+# Non-secret shared runtime config for nuubot2.
+# Credentials belong in workspace/config/credentials.toml and are never committed.
+
+[workspace]
+logs_dir = "workspace/logs"
+db_dir = "workspace/db"
+results_dir = "workspace/results"
+
+[server]
+host = "127.0.0.1"
+port = 8000

@@ -1,0 +1,26 @@
+[general]
+name = "btc q1 2025 grid"
+symbol = "BTCUSDT"
+start = "2025-01-01"
+end = "2025-03-31"
+
+[data]
+source = "nautilus_quotes"
+data_root = "D:\\workspace\\data"
+timeframe = "1m"
+
+[account]
+name = "research"
+starting_equity = 10000
+leverage = 1
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+slippage_pct = 0.03
+
+[grid]
+side = "long"
+entry_price = 93615.61
+investment = 1000
+upper_pct = 5
+lower_pct = 3
+levels = 11

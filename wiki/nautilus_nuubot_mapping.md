@@ -71,11 +71,11 @@ In `nuubot`: yes. The row model stores `sweep_id`, `sweeprun_id`, `bot_id`,
 
 In Nautilus: partly native. Orders, fills, and positions expose `strategy_id`,
 `trader_id`, `account_id`, and position/order ids. That can identify the
-strategy, but not our full product hierarchy by itself.
+Nautilus strategy instance, but not our full bot hierarchy by itself.
 
 Required mapping:
 
-- encode or map `bot_id` / `botrun_id` to Nautilus `strategy_id` or strategy
+- encode or map `bot_id` / `botrun_id` to Nautilus `strategy_id` or bot
   config.
 - persist a local run manifest with `sweep_id`, `sweeprun_id`, `bot_id`,
   `botrun_id`, `strategy_id`, `account_id`, and config hash.
@@ -87,7 +87,7 @@ Required mapping:
 In `nuubot`: yes. A `PositionRow` is the lifecycle set. It owns orders and fills
 and stores net PnL.
 
-In Nautilus: yes if the strategy/OMS shape creates the right position
+In Nautilus: yes if the bot/OMS shape creates the right position
 boundaries. A Nautilus position has opening and closing order ids, realized PnL,
 commissions, timestamps, and duration. Cache can return orders for a position.
 
@@ -117,7 +117,7 @@ order 1 -> many fills
 Nautilus can support the same shape when positions are not netted together.
 The safe direction is:
 
-- one `botrun` maps to one Nautilus strategy instance or one strategy id.
+- one `botrun` maps to one Nautilus strategy instance or one `strategy_id`.
 - one grid level/cycle maps to one Nautilus position id.
 - orders are submitted with enough local metadata to map back to botrun,
   component, level, and round trip.
@@ -219,7 +219,7 @@ Our own stats are still needed for:
 - hedge metrics.
 - account-pair exposure.
 - sweep distribution metrics.
-- strategy-specific diagnostics.
+- bot-specific diagnostics.
 - backtest-vs-paper variance.
 
 ### 6. Can We Pull Records And Calculate Our Own Stats?

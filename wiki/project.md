@@ -26,7 +26,7 @@ Do not focus on:
 
 1. This project must not become another 6-month engine-building loop.
 2. The target is closer to an MT5-style backtest and execution environment, but for Hyperliquid.
-3. The first useful strategy family is grid bots with hedging, similar in operator experience and capability to Pionex, 3Commas, or Bitsgap.
+3. The first useful bot family is grid bots with hedging, similar in operator experience and capability to Pionex, 3Commas, or Bitsgap.
 
 ## Clarified Requirements
 
@@ -51,9 +51,13 @@ A bot/runtime is made up of:
 - executor: the execution arm that places and manages trades.
 - risk management: controls when the bot exits, when an executor exits, and how loss is constrained.
 
+A bot has a user-facing name. If the user does not provide one, the default name
+comes from its risk profile, signaler, and executor, e.g. `conservative ema
+cross dca bot` or `aggressive ema cross gridhedge bot`.
+
 ## Backtest Grouping Concepts
 
-- sweep: a grouped backtesting job used to test a strategy/config family across
+- sweep: a grouped backtesting job used to test a bot/config family across
   hyperparameters.
 - sweeprun: one generated backtest run inside a sweep.
 - sweeps are generated from a master config plus hyperparameter ranges.

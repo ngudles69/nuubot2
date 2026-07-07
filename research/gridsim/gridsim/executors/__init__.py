@@ -1,0 +1,1 @@
+"""Executor chart-display ownership."""

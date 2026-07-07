@@ -1,0 +1,5 @@
+[workspace]
+db = "workspace/db/gridsim.db"
+results = "workspace/results"
+templates = "workspace/templates"
+logs = "workspace/logs"

@@ -53,8 +53,10 @@ Thumbs.db
 *credential*.*
 credentials.json5
 workspace/config/credentials.json5
+workspace/config/credentials.toml
 workspace/config/telegram.json5
 !workspace/config/credentials.example.json5
+!workspace/config/credentials.example.toml
 !crates/**/credentials.rs
 !crates/**/credentials/
 !crates/**/credentials/**
@@ -165,6 +167,7 @@ workspace/data/*
 !workspace/data/AGENTS.md
 workspace/db/
 workspace/logs/
+workspace/results/
 workspace/tmp/
 workspace/output/
 
