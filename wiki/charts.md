@@ -118,6 +118,10 @@ For EMA cross:
 Display config will be layered in later. Chart settings own shared colors,
 symbols, sizes, dash behavior, show/hide toggles, and override policy.
 
+Current shared defaults live in `nuubot.core.chart_settings`. Reports should
+reuse those defaults instead of carrying separate candle, volume, signal, fill,
+overlay, or equity colors. The default candle style is `mt5-outline`.
+
 ## X-Axis Labels
 
 Use TradingView-style contextual time labels. Each bar gets a deterministic

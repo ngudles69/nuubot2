@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from nuubot.core.chart_settings import chart_settings as shared_chart_settings
+
 from .chart_items import chart_time
 from .data import load_kline_volumes
 from .executors.grid import chart_display as grid_chart_display
@@ -11,7 +13,13 @@ from .signalers.manual import chart_display as manual_signaler_chart_display
 
 def chart_payload(output: RunOutput) -> dict[str, Any]:
     rows = quote_rows(output)
-    display = chart_display(output)
+    quote_ts = [row["ts"] for row in rows]
+    executors = output.executors()
+    bot_displays = {
+        executor.name: executor_display(output, executor, quote_ts, include_signaler=index == 0)
+        for index, executor in enumerate(executors)
+    }
+    display = [item for items in bot_displays.values() for item in items]
     return {
         "settings": chart_settings(),
         "categories": [row["time"] for row in rows],
@@ -19,27 +27,27 @@ def chart_payload(output: RunOutput) -> dict[str, Any]:
         "candles": [[row["open"], row["close"], row["low"], row["high"]] for row in rows],
         "volumes": [row["volume"] for row in rows],
         "price_axis": price_axis(rows, display),
-        "panels": [
-            {"name": "gridbot", "title": f"GridBot {output.plan.side}", "bot": "gridbot"},
-            {"name": "bot2", "title": "Second bot / hedge", "bot": "bot2"},
-        ],
+        "panels": [{"name": executor.name, "title": executor.title, "bot": executor.name} for executor in executors],
         "bots": {
-            "gridbot": {
-                "positions": [position.to_row() for position in output.ledger.positions.values()],
-                "orders": [order.to_row() for order in output.ledger.orders],
-                "fills": [fill.to_row() for fill in output.ledger.fills],
-                "chart_display": display,
-                "equity": equity_series(rows, output.config.account.starting_equity, output.ledger.fills),
-            },
-            "bot2": {
-                "positions": [],
-                "orders": [],
-                "fills": [],
-                "chart_display": [],
-                "equity": equity_series(rows, output.config.account.starting_equity, []),
-            },
+            executor.name: {
+                "positions": [position.to_row() for position in executor.ledger.positions.values()],
+                "orders": [order.to_row() for order in executor.ledger.orders],
+                "fills": [fill.to_row() for fill in executor.ledger.fills],
+                "chart_display": bot_displays[executor.name],
+                "equity": equity_series(rows, output.config.account.starting_equity, executor.ledger.fills),
+            }
+            for executor in executors
         },
     }
+
+
+def executor_display(output: RunOutput, executor: Any, quote_ts: list[int], include_signaler: bool) -> list[dict[str, object]]:
+    view = RunOutput(output.config, executor.plan, executor.ledger, executor.events)
+    items: list[dict[str, object]] = []
+    if include_signaler:
+        items.extend(manual_signaler_chart_display(output.config, executor.plan, quote_ts))
+    items.extend(grid_chart_display(view, quote_ts))
+    return items
 
 
 def price_axis(rows: list[dict[str, Any]], display: list[dict[str, object]]) -> dict[str, float]:
@@ -142,29 +150,10 @@ def equity_series(rows: list[dict[str, Any]], starting_equity: float, fills: lis
 
 
 def chart_settings() -> dict[str, Any]:
-    return {
-        "candles": {
-            "upColor": "#22c55e",
-            "downColor": "#ef4444",
-            "upBorderColor": "#86efac",
-            "downBorderColor": "#fca5a5",
-        },
-        "overlays": {
-            "dash": "dashed",
-            "default": {"color": "#94a3b8", "lineOpacity": 0.42, "boxOpacity": 0.75},
-            "long": {"color": "#2dd4bf", "lineOpacity": 0.5, "boxOpacity": 0.8},
-            "short": {"color": "#f59e0b", "lineOpacity": 0.5, "boxOpacity": 0.8},
-        },
-        "signals": {
-            "longColor": "#38bdf8",
-            "shortColor": "#fb7185",
-        },
-        "fills": {
-            "entryColor": "#e5e7eb",
-            "exitProfitColor": "#22c55e",
-            "exitLossColor": "#ef4444",
-        },
-    }
+    settings = shared_chart_settings()
+    settings["signals"]["longColor"] = settings["signals"]["bullColor"]
+    settings["signals"]["shortColor"] = settings["signals"]["bearColor"]
+    return settings
 
 
 def chart_display(output: RunOutput) -> list[dict[str, object]]:

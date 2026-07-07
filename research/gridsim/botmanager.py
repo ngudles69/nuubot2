@@ -175,78 +175,81 @@ class BotManager:
 
     def store_ledger(self, bot_id: int, run_dir: str, output: Any) -> int:
         now = utc_now()
-        fees = sum(fill.fee for fill in output.ledger.fills)
+        last_ledger_id = 0
         with closing(self.connect()) as con:
-            cur = con.execute(
-                "insert into ledgers (bot_id, run_dir, realized_pnl, fees, created_at) values (?, ?, ?, ?, ?)",
-                (bot_id, run_dir, output.ledger.realized_pnl(), fees, now),
-            )
-            ledger_id = int(cur.lastrowid)
-            con.executemany(
-                """
-                insert into positions (ledger_id, position_id, side, level, qty, cash, status, opened_at, closed_at, realized_pnl)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        ledger_id,
-                        position.position_id,
-                        position.side,
-                        position.level,
-                        position.qty,
-                        position.cash,
-                        position.status,
-                        position.opened_at,
-                        position.closed_at,
-                        position.realized_pnl,
-                    )
-                    for position in output.ledger.positions.values()
-                ],
-            )
-            con.executemany(
-                """
-                insert into orders (ledger_id, order_id, position_id, role, side, order_type, level, qty, price, status)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        ledger_id,
-                        order.order_id,
-                        order.position_id,
-                        order.role,
-                        order.side,
-                        order.order_type,
-                        order.level,
-                        order.qty,
-                        order.price,
-                        order.status,
-                    )
-                    for order in output.ledger.orders
-                ],
-            )
-            con.executemany(
-                """
-                insert into fills (ledger_id, fill_id, order_id, position_id, side, qty, price, fee, liquidity, ts)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        ledger_id,
-                        fill.fill_id,
-                        fill.order_id,
-                        fill.position_id,
-                        fill.side,
-                        fill.qty,
-                        fill.price,
-                        fill.fee,
-                        fill.liquidity,
-                        fill.ts,
-                    )
-                    for fill in output.ledger.fills
-                ],
-            )
+            for executor in output.executors():
+                fees = sum(fill.fee for fill in executor.ledger.fills)
+                cur = con.execute(
+                    "insert into ledgers (bot_id, run_dir, realized_pnl, fees, created_at) values (?, ?, ?, ?, ?)",
+                    (bot_id, run_dir, executor.ledger.realized_pnl(), fees, now),
+                )
+                ledger_id = int(cur.lastrowid)
+                last_ledger_id = ledger_id
+                con.executemany(
+                    """
+                    insert into positions (ledger_id, position_id, side, level, qty, cash, status, opened_at, closed_at, realized_pnl)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            ledger_id,
+                            position.position_id,
+                            position.side,
+                            position.level,
+                            position.qty,
+                            position.cash,
+                            position.status,
+                            position.opened_at,
+                            position.closed_at,
+                            position.realized_pnl,
+                        )
+                        for position in executor.ledger.positions.values()
+                    ],
+                )
+                con.executemany(
+                    """
+                    insert into orders (ledger_id, order_id, position_id, role, side, order_type, level, qty, price, status)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            ledger_id,
+                            order.order_id,
+                            order.position_id,
+                            order.role,
+                            order.side,
+                            order.order_type,
+                            order.level,
+                            order.qty,
+                            order.price,
+                            order.status,
+                        )
+                        for order in executor.ledger.orders
+                    ],
+                )
+                con.executemany(
+                    """
+                    insert into fills (ledger_id, fill_id, order_id, position_id, side, qty, price, fee, liquidity, ts)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            ledger_id,
+                            fill.fill_id,
+                            fill.order_id,
+                            fill.position_id,
+                            fill.side,
+                            fill.qty,
+                            fill.price,
+                            fill.fee,
+                            fill.liquidity,
+                            fill.ts,
+                        )
+                        for fill in executor.ledger.fills
+                    ],
+                )
             con.commit()
-            return ledger_id
+            return last_ledger_id
 
 
 def utc_now() -> str:

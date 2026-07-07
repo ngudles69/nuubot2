@@ -43,18 +43,20 @@ def write_result(run_dir: Path, template_path: Path, output: RunOutput, command:
 
 
 def stats_row(output: RunOutput) -> dict[str, object]:
-    positions = list(output.ledger.positions.values())
+    positions = [position for executor in output.executors() for position in executor.ledger.positions.values()]
     closed = [position for position in positions if position.status == "closed"]
     wins = [position for position in closed if position.realized_pnl > 0]
     losses = [position for position in closed if position.realized_pnl < 0]
-    net = output.ledger.realized_pnl()
-    fees = sum(fill.fee for fill in output.ledger.fills)
+    orders = [order for executor in output.executors() for order in executor.ledger.orders]
+    fills = [fill for executor in output.executors() for fill in executor.ledger.fills]
+    net = sum(executor.ledger.realized_pnl() for executor in output.executors())
+    fees = sum(fill.fee for fill in fills)
     return {
-        "bot": "gridbot",
+        "bot": "combined",
         "positions": len(positions),
         "closed_positions": len(closed),
-        "orders": len(output.ledger.orders),
-        "fills": len(output.ledger.fills),
+        "orders": len(orders),
+        "fills": len(fills),
         "wins": len(wins),
         "losses": len(losses),
         "net_pnl": round(net, 8),
@@ -288,7 +290,7 @@ def side_summary(positions: list[object], side: str) -> list[tuple[str, object, 
 
 
 def summary_cards(output: RunOutput, stats: dict[str, object], payload: dict[str, object]) -> str:
-    positions = sorted(output.ledger.positions.values(), key=lambda item: (item.closed_at or item.opened_at or 0, item.position_id))
+    positions = sorted((position for executor in output.executors() for position in executor.ledger.positions.values()), key=lambda item: (item.closed_at or item.opened_at or 0, item.position_id))
     closed = [position for position in positions if position.status == "closed"]
     pnls = [position.realized_pnl for position in closed]
     wins = [value for value in pnls if value > 0]
@@ -299,12 +301,13 @@ def summary_cards(output: RunOutput, stats: dict[str, object], payload: dict[str
     net = float(stats["net_pnl"])
     starting_equity = output.config.account.starting_equity
     drawdown = drawdown_stats(pnls, starting_equity)
-    starts = [event for event in output.events if event.get("kind") == "executor_start"]
-    canceled = [order for order in output.ledger.orders if order.status == "canceled"]
+    starts = [event for executor in output.executors() for event in executor.events if event.get("kind") == "executor_start"]
+    orders = [order for executor in output.executors() for order in executor.ledger.orders]
+    canceled = [order for order in orders if order.status == "canceled"]
     candles = len(payload["chart"]["ohlcv"]) if isinstance(payload.get("chart"), dict) else None
     cards = [
         metric_card("Info", [("Bot", stats["bot"], "text"), ("Symbol", output.config.symbol, "text"), ("Window", f"{output.config.start} -> {output.config.end}", "text"), ("Duration", duration_label(output), "text"), ("Candles", candles, "int")]),
-        metric_card("Statistics", [("Botruns", len(starts), "int"), ("Positions", len(positions), "int"), ("Orders", len(output.ledger.orders), "int"), ("Fills", len(output.ledger.fills), "int"), ("Cancellations", len(canceled), "int")]),
+        metric_card("Statistics", [("Botruns", len(starts), "int"), ("Positions", len(positions), "int"), ("Orders", len(orders), "int"), ("Fills", int(stats["fills"]), "int"), ("Cancellations", len(canceled), "int")]),
         metric_card("Performance", [("Net Profit", net, "pnl"), ("Gross Profit", gross_profit, "pnl"), ("Gross Loss", gross_loss, "pnl"), ("Expected Value", ratio(net, len(closed)), "pnl"), ("Profit Factor", ratio(gross_profit, abs(gross_loss)), "num"), ("Sharpe Ratio", simple_sharpe(pnls), "num"), ("Recovery Factor", ratio(net, float(drawdown["max"] or 0)), "num")]),
         metric_card("Win/Loss", [("Win %", pct(len(wins), len(closed)), "good_pct"), ("Loss %", pct(len(losses), len(closed)), "bad_pct"), ("Wins", len(wins), "int"), ("Losses", len(losses), "int"), ("Flats", len(flats), "int"), ("Payoff Ratio", ratio(mean(wins) if wins else 0, abs(mean(losses)) if losses else 0), "num")]),
         metric_card("Wins", [("Wins", len(wins), "int"), ("Net Profit", gross_profit, "pnl"), ("Average Win Size", mean(wins) if wins else None, "pnl"), ("Largest Win Size", max(wins) if wins else None, "pnl"), ("Smallest Win Size", min(wins) if wins else None, "pnl"), ("Longest Win Streak", streak(pnls, True), "int")]),
@@ -316,9 +319,9 @@ def summary_cards(output: RunOutput, stats: dict[str, object], payload: dict[str
     return '<section class="summary-row">' + "".join(cards) + "</section>"
 
 
-def config_table(output: RunOutput, toggle_target: str = "") -> str:
+def config_table(output: RunOutput, toggle_target: str = "", plan: object | None = None) -> str:
     account = output.config.account
-    plan = output.plan
+    plan = plan or output.plan
     risk, signaler, executor = report_labels(output)
     rows = [
         ("Name", output.config.name),
@@ -341,7 +344,7 @@ def config_table(output: RunOutput, toggle_target: str = "") -> str:
         ("Leverage", fmt(account.leverage, 2)),
     ]
     body = "".join(f"<tr>{cell(key, cls='text')}{cell(value, cls='text')}</tr>" for key, value in rows)
-    return sortable_table("configuration-table", "Configuration", [("Key", "text"), ("Value", "text")], body, toggle_target=toggle_target)
+    return sortable_table(f"{toggle_target}-table" if toggle_target else "configuration-table", "Configuration", [("Key", "text"), ("Value", "text")], body, toggle_target=toggle_target)
 
 
 def cycle_pnl(side: str, qty: float, entry_price: float, exit_price: float, entry_liquidity: str, exit_liquidity: str, account) -> tuple[float, float]:
@@ -357,8 +360,8 @@ def cycle_pnl(side: str, qty: float, entry_price: float, exit_price: float, entr
     return gross - fees, fees
 
 
-def grid_level_table(output: RunOutput, toggle_target: str = "") -> str:
-    plan = output.plan
+def grid_level_table(output: RunOutput, toggle_target: str = "", plan: object | None = None) -> str:
+    plan = plan or output.plan
     account = output.config.account
     rows = []
     top_index = len(plan.levels) - 1
@@ -406,7 +409,7 @@ def grid_level_table(output: RunOutput, toggle_target: str = "") -> str:
             + "</tr>"
         )
     return sortable_table(
-        "grid-levels-table",
+        f"{toggle_target}-table" if toggle_target else "grid-levels-table",
         "Grid Levels",
         [
             ("Level", "center"),
@@ -424,16 +427,17 @@ def grid_level_table(output: RunOutput, toggle_target: str = "") -> str:
     )
 
 
-def executor_starting_price(output: RunOutput) -> object:
-    start = next((event for event in output.events if event.get("kind") == "executor_start"), None)
+def executor_starting_price(events: list[dict[str, object]]) -> object:
+    start = next((event for event in events if event.get("kind") == "executor_start"), None)
     return start.get("entry") if start else "na"
 
 
-def positions_table(output: RunOutput, toggle_target: str = "") -> str:
+def positions_table(output: RunOutput, toggle_target: str = "", ledger: object | None = None) -> str:
+    ledger = ledger or output.ledger
     rows: list[str] = []
-    for position in sorted(output.ledger.positions.values(), key=lambda item: item.position_id):
+    for position in sorted(ledger.positions.values(), key=lambda item: item.position_id):
         target = f"position-{position.position_id}".replace(":", "-")
-        orders = [order for order in output.ledger.orders if order.position_id == position.position_id]
+        orders = [order for order in ledger.orders if order.position_id == position.position_id]
         rows.append(
             "<tr>"
             + raw_cell(toggle_button(target), cls="chev")
@@ -447,9 +451,9 @@ def positions_table(output: RunOutput, toggle_target: str = "") -> str:
             + cell(position.closed_at or "", cls="num")
             + "</tr>"
         )
-        rows.append(detail_row(target, 9, orders_table(output, orders, target)))
+        rows.append(detail_row(target, 9, orders_table(ledger, orders, target)))
     return sortable_table(
-        "positions-table",
+        f"{toggle_target}-table" if toggle_target else "positions-table",
         "Positions",
         [("", "chev"), ("Position", "text"), ("Side", "center"), ("Level", "center"), ("Qty", "num"), ("Realized PnL", "num"), ("Status", "center"), ("Opened", "num"), ("Closed", "num")],
         "".join(rows),
@@ -457,11 +461,11 @@ def positions_table(output: RunOutput, toggle_target: str = "") -> str:
     )
 
 
-def orders_table(output: RunOutput, orders: list[object], prefix: str) -> str:
+def orders_table(ledger: object, orders: list[object], prefix: str) -> str:
     rows: list[str] = []
     for order in orders:
         target = f"{prefix}-order-{order.order_id}"
-        fills = [fill for fill in output.ledger.fills if fill.order_id == order.order_id]
+        fills = [fill for fill in ledger.fills if fill.order_id == order.order_id]
         rows.append(
             "<tr>"
             + raw_cell(toggle_button(target) if fills else "", cls="chev")
@@ -501,37 +505,39 @@ def fills_table(fills: list[object], prefix: str) -> str:
     return sortable_table(f"{prefix}-fills", "Fills", [("Fill", "num"), ("Side", "center"), ("Qty", "num"), ("Price", "num"), ("Fee", "num"), ("Liquidity", "center"), ("Timestamp", "num")], body)
 
 
-def executor_sections(output: RunOutput) -> str:
+def executor_sections(output: RunOutput, executor: object, index: int) -> str:
     return (
-        config_table(output, "executor-1-configuration")
-        + grid_level_table(output, "executor-1-grid-levels")
-        + positions_table(output, "executor-1-positions")
+        config_table(output, f"executor-{index}-configuration", executor.plan)
+        + grid_level_table(output, f"executor-{index}-grid-levels", executor.plan)
+        + positions_table(output, f"executor-{index}-positions", executor.ledger)
     )
 
 
 def executor_table(output: RunOutput, stats: dict[str, object]) -> str:
-    target = "executor-1"
     risk, signaler, executor = report_labels(output)
-    body = (
-        "<tr>"
-        + raw_cell(toggle_button(target), cls="chev")
-        + cell("Executor 1", cls="text")
-        + cell(risk, cls="center")
-        + cell(signaler, cls="center")
-        + cell(executor, cls="center")
-        + cell(output.config.symbol, cls="center")
-        + cell(f"{output.config.start} to {output.config.end}", cls="center")
-        + num_cell(executor_starting_price(output))
-        + cell(stats["positions"], cls="num")
-        + pnl_cell(stats["net_pnl"])
-        + "</tr>"
-        + detail_row(target, 10, executor_sections(output))
-    )
+    rows: list[str] = []
+    for index, row in enumerate(output.executors(), start=1):
+        target = f"executor-{index}"
+        rows.append(
+            "<tr>"
+            + raw_cell(toggle_button(target), cls="chev")
+            + cell(row.title, cls="text")
+            + cell(risk, cls="center")
+            + cell(signaler, cls="center")
+            + cell(executor, cls="center")
+            + cell(output.config.symbol, cls="center")
+            + cell(f"{output.config.start} to {output.config.end}", cls="center")
+            + num_cell(executor_starting_price(row.events))
+            + cell(len(row.ledger.positions), cls="num")
+            + pnl_cell(row.ledger.realized_pnl())
+            + "</tr>"
+            + detail_row(target, 10, executor_sections(output, row, index))
+        )
     return sortable_table(
         "executors-table",
         "Executor Table",
         [("", "chev"), ("Executor", "text"), ("Risk", "center"), ("Signaler", "center"), ("Type", "center"), ("Symbol", "center"), ("Window", "center"), ("Starting Price", "num"), ("Positions", "num"), ("Net PnL", "num")],
-        body,
+        "".join(rows),
         "h2",
     )
 
@@ -546,7 +552,7 @@ def report_html(output: RunOutput, payload: dict[str, object]) -> str:
   <title>{escape(title)}</title>
   <script src="https://cdn.jsdelivr.net/npm/echarts@6.0.0/dist/echarts.min.js"></script>
   <style>
-    body {{ margin: 0; padding: 18px; background: #101418; color: #d1d5db; font: 300 13px "Segoe UI", Arial, sans-serif; }}
+    body {{ margin: 0; padding: 18px; background: #101318; color: #d1d5db; font: 300 13px "Segoe UI", Arial, sans-serif; }}
     h1 {{ margin: 0 0 12px; font-size: 22px; font-weight: 300; color: #f8fafc; }}
     h2 {{ margin: 0; font-size: 16px; font-weight: 300; color: #e5e7eb; }}
     h3 {{ margin: 0; font-size: 14px; font-weight: 300; color: #e5e7eb; }}
@@ -565,7 +571,7 @@ def report_html(output: RunOutput, payload: dict[str, object]) -> str:
     .legend span {{ display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }}
     .swatch {{ width: 18px; height: 0; border-top: 2px dashed var(--color); }}
     .dot {{ width: 9px; height: 9px; border-radius: 999px; border: 2px solid var(--color); }}
-    #chart {{ min-height: 1280px; background: #0b0f14; border: 1px solid #2b3440; border-radius: 8px; }}
+    #chart {{ min-height: 1280px; }}
     .report-actions {{ display: flex; gap: 8px; margin: 16px 0 10px; }}
     .report-actions button, .toggle {{ border: 1px solid #384252; background: #151a21; color: #d1d5db; border-radius: 5px; padding: 4px 8px; cursor: pointer; font-weight: 300; }}
     .toggle {{ width: 28px; padding: 2px 0; }}
@@ -717,8 +723,24 @@ function chartIndex(params) {{
   return Number.isFinite(index) ? Math.max(0, Math.min(c.ohlcv.length - 1, index)) : c.ohlcv.length - 1;
 }}
 
-function chartAxisTime(value) {{
-  return String(value || "");
+function chartAxisTime(value, index) {{
+  const tick = chartAxisTick(value);
+  if (!tick) return String(value || "");
+  const previous = Number(index) > 0 ? chartAxisTick(c.categories[Number(index) - 1]) : null;
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if (previous && tick.year !== previous.year) return tick.year;
+  if (!previous || tick.month !== previous.month || tick.day === "01") return months[Number(tick.month) - 1];
+  if (tick.date !== previous.date) return String(Number(tick.day));
+  return tick.time;
+}}
+
+function chartAxisTick(value) {{
+  const text = String(value || "");
+  const parts = text.split(" ");
+  if (parts.length !== 2) return null;
+  const date = parts[0].split("-");
+  if (date.length !== 3) return null;
+  return {{ year: date[0], month: date[1], day: date[2], date: parts[0], time: parts[1] }};
 }}
 
 function chartUpdateReadout(index) {{
@@ -785,27 +807,47 @@ function addCandles(series, panel, index) {{
 
 function addEquityLine(series, panel, index) {{
   const bot = c.bots[panel.bot] || {{}};
+  const start = Number(payload.config.account && payload.config.account.starting_equity || 0);
+  const equity = bot.equity || [];
+  const last = Number(equity[equity.length - 1]);
+  const color = Number.isFinite(last) && start && last < start ? c.settings.equity.belowColor : c.settings.equity.aboveColor;
   series.push({{
     name: `${{panel.title}} Equity`,
     type: "line",
-    data: bot.equity || [],
+    data: equity,
     xAxisIndex: index,
     yAxisIndex: index,
     showSymbol: false,
-    lineStyle: {{ color: "#60a5fa", width: 1.2 }},
-    areaStyle: {{ color: "rgba(96, 165, 250, 0.12)" }},
+    step: c.settings.equity.step,
+    lineStyle: {{ color, width: 1.8 }},
+    itemStyle: {{ color }},
+    markLine: start ? {{
+      silent: true,
+      symbol: "none",
+      label: {{ show: false }},
+      lineStyle: {{ color: c.settings.equity.baselineColor, width: 1 }},
+      data: [{{ yAxis: start }}]
+    }} : undefined,
     z: 4
   }});
+}}
+
+function volumeData() {{
+  return c.ohlcv.map((row) => ({{
+    value: row.volume,
+    itemStyle: {{ color: Number(row.close) >= Number(row.open) ? c.settings.volume.upColor : c.settings.volume.downColor }}
+  }}));
 }}
 
 function addVolumeBars(series, index) {{
   series.push({{
     name: "Volume",
     type: "bar",
-    data: c.volumes || [],
+    data: volumeData(),
     xAxisIndex: index,
     yAxisIndex: index,
-    itemStyle: {{ color: "rgba(100, 116, 139, 0.62)" }},
+    barWidth: "60%",
+    silent: true,
     z: 2
   }});
 }}

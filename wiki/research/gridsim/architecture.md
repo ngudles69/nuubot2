@@ -373,6 +373,8 @@ Use the `nuubot2` chart model:
 - current owners are `research/gridsim/signalers/manual.py` and `research/gridsim/executors/grid.py`; `research/gridsim/chart.py` only assembles the baseline chart payload.
 - report HTML is a renderer only. It must not know grid, hedge, or signaler internals beyond primitive item shapes.
 - Apache ECharts is the first renderer. It draws candles, boxes, level lines, fill markers, crosshair, and linked zoom.
+- chart colors and primitive style defaults come from
+  `nuubot.core.chart_settings`, matching the main `nuubot2` report.
 
 Current first report model shape:
 
@@ -395,7 +397,8 @@ bot_<id>.json
 The first ECharts proof renders two price subcharts over the same candle stream:
 
 - top panel: current grid bot candles plus grid box, levels, signals, entries, and exits;
-- lower panel: second bot or hedge placeholder candles with no bot-specific overlays yet;
+- lower panel: Executor 2, currently an opposite-side grid that starts and
+  stops on the same timestamps as Executor 1;
 - both panels share x-axis, y-axis min/max, crosshair, and dataZoom.
 - large execution datasets are chart-aggregated to hourly candles for report size, while replay can still run on finer quote events.
 - quote-only replay data does not contain traded volume. Reports use matching

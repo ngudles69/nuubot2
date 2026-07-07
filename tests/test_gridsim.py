@@ -38,6 +38,19 @@ class GridSimTests(unittest.TestCase):
         sides = [fill.side for fill in output.ledger.fills if ":level:2:" in fill.position_id]
         self.assertEqual(sides, ["buy", "sell", "buy", "sell"])
 
+    def test_runner_starts_second_executor_short_with_same_timing(self) -> None:
+        config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
+        output = ManualGridRunner(config).run()
+        executors = output.executors()
+        starts = [next(event for event in row.events if event["kind"] == "executor_start") for row in executors]
+        stops = [next(event for event in row.events if event["kind"] == "executor_stop") for row in executors]
+
+        self.assertEqual([row.title for row in executors], ["Executor 1", "Executor 2"])
+        self.assertEqual([row.plan.side for row in executors], ["long", "short"])
+        self.assertEqual(starts[0]["ts"], starts[1]["ts"])
+        self.assertEqual(stops[0]["ts"], stops[1]["ts"])
+        self.assertGreater(len(executors[1].ledger.fills), 0)
+
     def test_chart_display_ownership_split(self) -> None:
         config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         output = ManualGridRunner(config).run()
@@ -75,9 +88,12 @@ class GridSimTests(unittest.TestCase):
             self.assertEqual(payload["db_file"], "bot_1.db")
             self.assertIn("chart_display", payload)
             self.assertEqual([panel["name"] for panel in payload["chart"]["panels"]], ["gridbot", "bot2"])
+            self.assertEqual([panel["title"] for panel in payload["chart"]["panels"]], ["Executor 1", "Executor 2"])
             self.assertEqual(len(payload["chart"]["volumes"]), len(payload["chart"]["ohlcv"]))
             self.assertEqual(len(payload["chart"]["bots"]["gridbot"]["equity"]), len(payload["chart"]["ohlcv"]))
             self.assertEqual(len(payload["chart"]["bots"]["bot2"]["equity"]), len(payload["chart"]["ohlcv"]))
+            self.assertGreater(len(payload["chart"]["bots"]["bot2"]["chart_display"]), 0)
+            self.assertGreater(len(payload["chart"]["bots"]["bot2"]["fills"]), 0)
             self.assertLess(payload["chart"]["price_axis"]["min"], payload["chart"]["price_axis"]["max"])
             self.assertGreater(len(payload["chart"]["bots"]["gridbot"]["chart_display"]), 0)
             report = report_path.read_text(encoding="utf-8")
@@ -93,6 +109,8 @@ class GridSimTests(unittest.TestCase):
             self.assertIn("Volume", report)
             self.assertIn("priceHeight = 375", report)
             self.assertIn("Executor Table", report)
+            self.assertIn("Executor 1", report)
+            self.assertIn("Executor 2", report)
             self.assertIn('class="table-heading"><h2>Executor Table</h2><input class="table-filter"', report)
             self.assertIn('<th class="num" data-sort="1">Starting Price</th>', report)
             self.assertIn("Configuration", report)
@@ -117,7 +135,7 @@ class GridSimTests(unittest.TestCase):
             self.assertIn("dataZoom", report)
             self.assertEqual(manager.get(bot_id)["status"], "complete")
             with closing(manager.connect()) as con:
-                self.assertEqual(con.execute("select count(*) from ledgers").fetchone()[0], 1)
+                self.assertEqual(con.execute("select count(*) from ledgers").fetchone()[0], 2)
                 self.assertGreater(con.execute("select count(*) from orders").fetchone()[0], 0)
                 self.assertGreater(con.execute("select count(*) from fills").fetchone()[0], 0)
                 self.assertGreater(con.execute("select count(*) from positions").fetchone()[0], 0)
@@ -126,8 +144,10 @@ class GridSimTests(unittest.TestCase):
         config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         payload = chart_payload(ManualGridRunner(config).run())
         self.assertEqual(len(payload["panels"]), 2)
+        self.assertEqual([panel["title"] for panel in payload["panels"]], ["Executor 1", "Executor 2"])
         self.assertEqual(len(payload["bots"]["gridbot"]["equity"]), len(payload["ohlcv"]))
         self.assertEqual(len(payload["bots"]["bot2"]["equity"]), len(payload["ohlcv"]))
+        self.assertGreater(len(payload["bots"]["bot2"]["fills"]), 0)
         self.assertLess(payload["price_axis"]["min"], 97)
         self.assertGreater(payload["price_axis"]["max"], 105)
 

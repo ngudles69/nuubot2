@@ -62,9 +62,13 @@ workspace/research/gridsim/results/bot_<id>/
   fills.
 - Report charts render two price panels, each with an equity panel, plus one
   volume panel. ECharts auto-scales price axes from rendered candles.
+- Report charts now use shared `nuubot.core.chart_settings` defaults, matching
+  the main `nuubot2` MT5-outline report look.
 - Volume panels use real Binance kline parquet volume from
   `C:\workspace\data\parquet\<SYMBOL>\1s\` when available. Quote-row counts
   are not used as fake volume.
+- Executor 2 is live. It is the opposite-side grid, starts from the same signal
+  as Executor 1, and stops on the same primary boundary/run-end timestamp.
 - Research-local `account.py`, `ledger.py`, `position.py`, `order.py`, and
   `fill.py` remain only because `nuubot2` does not yet have canonical shared
   owners for those objects.
@@ -86,6 +90,8 @@ workspace/research/gridsim/results/bot_<id>/
 - `nuubot/executors/grid/grid.py`
 - `tests/test_grid_executor.py`
 - `tests/test_gridsim.py`
+- `nuubot/core/chart_settings.py`
+- `nuubot/proof.py`
 - `research/__init__.py`
 - `research/gridsim/**`
 - `wiki/index.md`
@@ -96,7 +102,7 @@ workspace/research/gridsim/results/bot_<id>/
 
 - `uv lock` resolved root dependency set and added `duckdb`.
 - `uv run python tests\test_grid_executor.py` passed.
-- `uv run python tests\test_gridsim.py` passed, 7 tests.
+- `uv run python tests\test_gridsim.py` passed, 8 tests.
 - `uv run python tests\test_grid_nautilus_manual_verifier.py` passed.
 - `bash ./gridsim.sh -f smoke_long_grid.toml` returned `bot_id 9`.
 - `bash ./gridsim.sh run 9` passed and wrote
@@ -104,12 +110,13 @@ workspace/research/gridsim/results/bot_<id>/
 - `bash ./gridsim.sh run 8` passed and wrote:
   `workspace/research/gridsim/results/bot_8/bot_8.html`.
 - Bot 8 stats after rerun:
-  `positions=10`, `orders=29`, `fills=20`, `net_pnl=41.19835106`.
+  `positions=23`, `orders=64`, `fills=46`, `net_pnl=-25.15654023`.
 - Playwright screenshot refreshed at:
   `workspace/research/gridsim/results/bot_8/playwright/report_full.png`.
 - Visual screenshot check: report is readable, chart is nonblank, y-axis is no
-  longer flat, equity/volume panels render, volume is no longer a uniform
-  row-count block, and executor table/filter align.
+  longer flat, MT5-outline candles render, panel labels are `Executor 1` and
+  `Executor 2`, Executor 2 overlays/fills render, volume is no longer a
+  uniform row-count block, and executor table/filter align.
 - Artifact check: `bot_8/` contains `bot_8.html`, `bot_8.db`,
   `bot_8.config.toml`, `bot_8.json`, and `playwright/`.
 - DB check on copied `bot_8.db` succeeded; it is a full copy of

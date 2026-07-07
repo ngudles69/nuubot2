@@ -33,6 +33,7 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.trading.strategy import Strategy
 
+from nuubot.core.chart_settings import DEFAULT_CANDLE_COLOR, DEFAULT_CANDLE_STYLE, chart_settings
 from nuubot.core.loop import bar_open_event
 from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig
 from nuubot.executors.trade.trade import TradeExecutor, TradeExecutorConfig, TradePlan
@@ -44,89 +45,8 @@ QUOTE_ROOT = Path(r"C:\workspace\data\nautilus\quotes")
 RESULT_ROOT = Path("workspace/results")
 STARTING_BALANCE_USDT = 10_000.0
 GRID_INVESTMENT_USDT = 1_000.0
-DEFAULT_CANDLE_STYLE = "mt5-outline"
-DEFAULT_CANDLE_COLOR = "#15803d"
-DEFAULT_CHART_SETTINGS_VERSION = 1
 CHART_BAR_US = 3_600_000_000
 CHART_RIGHT_PAD_BARS = 100
-
-
-def chart_settings(candle_style: str, candle_color: str) -> dict[str, Any]:
-    if candle_style == "mt5-outline":
-        candle = {
-            "style": candle_style,
-            "upColor": candle_color,
-            "downColor": "transparent",
-            "upBorderColor": candle_color,
-            "downBorderColor": candle_color,
-        }
-    else:
-        candle = {
-            "style": candle_style,
-            "upColor": "#22c55e",
-            "downColor": "#ef4444",
-            "upBorderColor": "#22c55e",
-            "downBorderColor": "#ef4444",
-        }
-    return {
-        "version": DEFAULT_CHART_SETTINGS_VERSION,
-        "candles": candle,
-        "signals": {
-            "bullColor": "#22c55e",
-            "bearColor": "#ef4444",
-        },
-        "fills": {
-            "entryColor": "#9ca3af",
-            "exitProfitColor": "#22c55e",
-            "exitLossColor": "#ef4444",
-        },
-        "overlays": {
-            "long": {
-                "color": "#22c55e",
-                "boxWidth": 1.4,
-                "boxOpacity": 0.9,
-                "lineWidth": 0.9,
-                "lineOpacity": 0.42,
-            },
-            "short": {
-                "color": "#ef4444",
-                "boxWidth": 1.4,
-                "boxOpacity": 0.9,
-                "lineWidth": 0.9,
-                "lineOpacity": 0.42,
-            },
-            "entry": {
-                "color": "#cbd5e1",
-                "boxWidth": 1.2,
-                "boxOpacity": 0.7,
-                "lineWidth": 1.1,
-                "lineOpacity": 0.78,
-            },
-            "default": {
-                "color": "#94a3b8",
-                "boxWidth": 1.2,
-                "boxOpacity": 0.75,
-                "lineWidth": 0.8,
-                "lineOpacity": 0.35,
-            },
-            "dash": "dashed",
-        },
-        "volume": {
-            "upColor": "rgba(34,197,94,.48)",
-            "downColor": "rgba(239,68,68,.48)",
-        },
-        "equity": {
-            "aboveColor": "#22c55e",
-            "belowColor": "#ef4444",
-            "baselineColor": "rgba(148,163,184,.32)",
-            "step": "end",
-        },
-        "indicators": {
-            "ema9Color": "#f59e0b",
-            "ema21Color": "#06b6d4",
-            "ema200Color": "#a855f7",
-        },
-    }
 
 
 @dataclass

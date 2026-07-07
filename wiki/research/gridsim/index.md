@@ -73,6 +73,10 @@ from the rendered candles instead of forcing a fixed full-run price range.
 For prepared quote replays, the volume panel uses local Binance kline parquet
 volume from `C:\workspace\data\parquet\<SYMBOL>\1s\` when those files exist;
 quote-row counts must not be shown as volume.
+GridSim report charts use the shared `nuubot.core.chart_settings` defaults so
+the candle, volume, signal, fill, overlay, and equity styling stays aligned
+with the main `nuubot2` report. The current default is the MT5-outline candle
+look.
 Grid level rows include level, allocated investment, size, buy/sell prices,
 fees, cycle PnL, and boundary-loss estimate. Grid allocation keeps 5% of the
 configured investment as reserve, then divides the remaining 95% across active
@@ -105,6 +109,9 @@ It generated a Q1 2025 BTCUSDT report with:
 - 2 synchronized price panels, each 50% taller than the first report pass;
 - an equity subchart under each price panel;
 - one shared volume panel;
+- panel labels `Executor 1` and `Executor 2`;
+- Executor 2 starts as the opposite-side grid and uses the same start/stop
+  timestamps as Executor 1;
 - shared x-axis and ECharts y-axis auto-scaling;
 - top panel decorated by the grid executor;
 - second panel reserved for the next executor or hedge leg;
