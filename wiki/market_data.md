@@ -63,17 +63,32 @@ to the bot. Signal markers are plotted by the signal event timestamp rounded
 into the chart timeframe bucket. Transaction markers are plotted from their
 actual quote/order fill timestamps.
 
-## Generated Candle Data
+## Kline Conversion
 
-Generate missing candle timeframe Parquet once, then load those prepared files
-at runtime:
+Use `scripts/kline2parquet.py` for native Binance kline ZIP-to-Parquet
+conversion. It takes an input folder and an output folder, recursively finds
+Binance kline ZIP files, and writes:
 
-```powershell
-python scripts\Generate-CandleParquet.py --symbol BTCUSDT --months 2025-01 2025-02 2025-03 --timeframes 1h 4h --overwrite
+```text
+<output>\<SYMBOL>\<timeframe>\<SYMBOL>-<timeframe>-<period>.parquet
 ```
 
-Aggregation belongs in this data-generation step only. Runtime/backtest code
-must load `C:\workspace\data\parquet\<SYMBOL>\<timeframe>\` directly.
+Native Binance timeframes must come from matching Binance ZIPs: `1h` Parquet is
+converted from `1h` ZIPs, `4h` Parquet is converted from `4h` ZIPs, and `1s`
+Parquet is converted from `1s` ZIPs. Do not generate native Binance candle
+timeframes from `1s` by default.
+
+If the program needs a timeframe Binance does not provide, such as `10s`, create
+that with a separate derivation utility from an appropriate source timeframe.
+Runtime/backtest code must load prepared files from
+`C:\workspace\data\parquet\<SYMBOL>\<timeframe>\` directly.
+
+See [kline2parquet](kline2parquet.md) for options and examples.
+
+This utility only creates kline Parquet. Use `scripts/kline2quotes.py` to create
+prepared Nautilus quote catalogs under
+`C:\workspace\data\nautilus\quotes\<SYMBOL>\<tf>\`.
+See [kline2quotes](kline2quotes.md) for options and examples.
 
 ## Nautilus Quote Data
 
@@ -113,9 +128,12 @@ C:\workspace\data\nautilus\quotes\BTCUSDT\10s\...
 C:\workspace\data\nautilus\quotes\BTCUSDT\1m\...
 ```
 
-`10s` and `1m` should be derived from the same 1s kline Parquet unless we
-explicitly decide to download separate Binance higher-timeframe klines. This
-keeps 1s, 10s, and 1m comparisons on the same source data.
+Native quote catalog timeframes should be produced from matching kline Parquet
+when that native Binance timeframe exists. For example, `1m` quotes can be
+prepared from `parquet\<SYMBOL>\1m\`.
+
+`10s` and other non-native timeframes should be derived in a separate utility
+from an explicitly chosen source timeframe.
 
 Future prepared quote folders may use coarser derived source bars, for example:
 
@@ -126,8 +144,6 @@ C:\workspace\data\nautilus\quotes\BTCUSDT\5m\...
 
 The `<tf>` folder names the source kline timeframe used to prepare the synthetic
 quotes, not a claim that Binance supplied real quote ticks at that interval.
-Initial tests may use 1m-derived synthetic quotes if they produce materially the
-same bot behavior faster.
 
 Binance spot kline intervals currently include native `1s`, then minute
 intervals such as `1m`, `3m`, `5m`, `15m`, and `30m`. It does not provide native
@@ -155,26 +171,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Download-Binance1sKl
 
 Convert raw ZIPs directly to Parquet:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Convert-BinanceKlinesToParquet.ps1 -Root C:\workspace\data
+```bash
+uv run python scripts/kline2parquet.py --input-folder /home/pc/workspace/data/binance/raw/spot --output-folder /home/pc/workspace/data/parquet
 ```
 
 Force rewrite Parquet after converter changes:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Convert-BinanceKlinesToParquet.ps1 -Root C:\workspace\data -Overwrite
+```bash
+uv run python scripts/kline2parquet.py --input-folder /home/pc/workspace/data/binance/raw/spot --output-folder /home/pc/workspace/data/parquet --force
 ```
 
 Planned generated-data step:
 
-```powershell
-python scripts\Generate-NautilusSyntheticQuotes.py --symbol BTCUSDT --months 2025-01 --timeframes 1s 10s 1m --overwrite
+```bash
+uv run python scripts/kline2quotes.py --input-folder /home/pc/workspace/data/parquet/BTCUSDT/1m --output-folder /home/pc/workspace/data/nautilus/quotes --symbol BTCUSDT --timeframe 1m --month 2025-01
 ```
 
 Default converter inputs/outputs:
 
 ```text
-source: C:\workspace\data\parquet\<SYMBOL>\1s\
+source: C:\workspace\data\parquet\<SYMBOL>\<tf>\
 output: C:\workspace\data\nautilus\quotes\<SYMBOL>\<tf>\
 ```
 
@@ -182,15 +198,15 @@ Parameters:
 
 ```text
 --symbol BTCUSDT
---months 2025-01
---timeframes 1s 10s 1m
+--month 2025-01
+--timeframe 1m
 --spread-bps 1.0
 --min-size 0.000001
---overwrite
+--force
 ```
 
-The converter uses DuckDB through `uv`, loads `zipfs`, reads CSVs from inside
-ZIPs, and writes ZSTD Parquet. It normalizes mixed Binance timestamp units to:
+The kline converter reads CSVs from inside ZIPs and writes ZSTD Parquet. It
+normalizes mixed Binance timestamp units to:
 
 - `open_time_us`
 - `close_time_us`

@@ -15,6 +15,8 @@ Keep it current. If the project direction, confirmed requirement, or guiding con
 - [Charts](charts.md): baseline chart rendering, composed chart_display items,
   and primitive item ownership.
 - [Market Data](market_data.md): canonical local data root, Binance raw ZIP archive, Parquet query layout, scripts, and current 1s inventory.
+- [kline2parquet](kline2parquet.md): native Binance kline ZIP-to-Parquet utility usage, options, and common commands.
+- [kline2quotes](kline2quotes.md): kline Parquet-to-Nautilus synthetic QuoteTick catalog utility usage, options, and common commands.
 - [Nautilus](nautilus.md): confirmed Nautilus behavior, quote matching, timing, performance, and engine idiosyncrasies.
 - [Nautilus Proof](nautilus_proof.md): installed Nautilus proof, BTC Parquet backtest, exported rows, timings, and ECharts report.
 - [Nautilus And Nuubot State Mapping](nautilus_nuubot_mapping.md): comparison of sweeps, botruns, positions, orders, fills, persistence, and stats.

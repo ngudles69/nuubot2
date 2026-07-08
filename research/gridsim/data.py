@@ -180,4 +180,8 @@ def parse_date_ns(value: str) -> int:
 
 
 def decode_price(value: bytes) -> float:
-    return struct.unpack("<q", value)[0] / 1_000_000_000
+    if len(value) == 8:
+        return struct.unpack("<q", value)[0] / 1_000_000_000
+    if len(value) == 16:
+        return int.from_bytes(value, "little", signed=True) / 10_000_000_000_000_000
+    raise ValueError(f"unsupported Nautilus price encoding length: {len(value)} bytes")

@@ -48,10 +48,23 @@
   `C:\workspace\data\binance\raw\spot\monthly\klines\<SYMBOL>\<tf>\`.
 - Keep queryable files under `C:\workspace\data\parquet\<SYMBOL>\<tf>\`.
 - Do not extract and keep Binance CSVs. Convert ZIPs directly to Parquet.
+- Use `scripts/kline2parquet.py` for native Binance kline ZIP-to-Parquet
+  conversion. It takes explicit input and output folders, recursively scans for
+  Binance kline ZIP filenames, and writes files under
+  `<output>\<SYMBOL>\<tf>\`. It does not derive one timeframe from another.
+  See `wiki/kline2parquet.md`.
+- Use `scripts/kline2quotes.py` for kline Parquet-to-Nautilus synthetic
+  `QuoteTick` catalog conversion. It takes explicit input and output folders,
+  preserves the source timeframe, and fails for symbols without explicit
+  Nautilus instrument metadata. See `wiki/kline2quotes.md`.
 - Use `scripts\Download-Binance1sKlines.ps1` for historical Binance spot `1s`
   kline downloads and checksum verification.
 - Use `scripts\Convert-BinanceKlinesToParquet.ps1` for ZIP-to-Parquet
-  conversion. It normalizes mixed Binance millisecond/microsecond timestamps to
-  `open_time_us` and `close_time_us`.
+  conversion only when the PowerShell wrapper is specifically needed. The
+  Python converter is the primary implementation.
 - Read `wiki/market_data.md` before changing data layout, downloader behavior,
   conversion behavior, symbols, or timeframes.
+- Read `wiki/kline2parquet.md` before changing `scripts/kline2parquet.py` or
+  its ZIP-to-Parquet workflow.
+- Read `wiki/kline2quotes.md` before changing `scripts/kline2quotes.py` or its
+  Nautilus quote-catalog workflow.
