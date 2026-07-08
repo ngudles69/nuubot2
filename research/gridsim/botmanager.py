@@ -285,6 +285,11 @@ def main(argv: list[str] | None = None) -> None:
     sweep_run.add_argument("--workers", type=int, default=1)
     sweep_purge = sweep_sub.add_parser("purge")
     sweep_purge.add_argument("sweep_id", type=int)
+    sweep_summary = sweep_sub.add_parser("summary")
+    sweep_summary.add_argument("sweep_id", nargs="?", type=int)
+    sweep_summary.add_argument("--executor", type=int)
+    sweep_summary.add_argument("--sort", default="net_pnl")
+    sweep_summary.add_argument("--limit", type=int)
     sweep_sub.add_parser("list")
     sweeprun = sub.add_parser("sweeprun")
     sweeprun_sub = sweeprun.add_subparsers(dest="sweeprun_command", required=True)
@@ -307,6 +312,8 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(sweeps.run(args.sweep_id, args.workers), indent=2, default=str))
         elif args.sweep_command == "purge":
             print(json.dumps(sweeps.purge(args.sweep_id), indent=2, default=str))
+        elif args.sweep_command == "summary":
+            print(json.dumps(sweeps.summary(args.sweep_id, args.executor, args.sort, args.limit), indent=2, default=str))
         elif args.sweep_command == "list":
             print(json.dumps(sweeps.list(), indent=2, default=str))
     elif args.command == "sweeprun":

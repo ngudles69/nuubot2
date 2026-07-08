@@ -10,6 +10,9 @@
 - Keep grid-bot research changes inside `research/**`,
   `workspace/research/**`, and `wiki/research/gridsim/**` unless the user
   explicitly asks to edit elsewhere.
+- For GridSim research workspace notes, read
+  `workspace/research/gridsim/AGENTS.md`; sweep intent/results summaries live
+  under `workspace/research/gridsim/sweeps/AGENTS.md`.
 - Charts and reports are display-only surfaces. Do not put business logic,
   trading logic, signal/grid calculations, PnL/accounting calculations, win/loss
   or profit/loss classification, label-color decisions, or derived runtime state

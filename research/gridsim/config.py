@@ -27,7 +27,7 @@ SWEEPRUN_ROOT = env_path("GRIDSIM_SWEEPRUN_ROOT", WORKSPACE / "research" / "grid
 SWEEP_DB_PATH = env_path("GRIDSIM_SWEEP_DB_PATH", WORKSPACE / "research" / "gridsim" / "sweeps.db")
 
 SIGNALER_KINDS = {"manual", "emacross"}
-EXECUTOR_KINDS = {"grid"}
+EXECUTOR_KINDS = {"grid", "pbot"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +54,18 @@ class GridConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class PbotConfig:
+    side: str
+    entry_price: float
+    investment: float
+    risk_pct: float
+    stop_loss_pct: float
+    add_r_multiples: tuple[float, ...]
+    add_size_multipliers: tuple[float, ...]
+    trail_r_multiple: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
 class SignalerConfig:
     signal_kind: str = "manual"
     ema_fast: int = 9
@@ -71,11 +83,12 @@ class BotConfig:
     end: str
     signaler: SignalerConfig
     account: Account
-    grid: GridConfig
+    grid: GridConfig | None
     events: tuple[Event, ...]
     raw: dict[str, Any]
     data: Any | None = None
     opp_executor: bool = False
+    pbot: PbotConfig | None = None
 
 
 def validate_params(raw: dict[str, Any]) -> None:
@@ -125,22 +138,25 @@ def load_bot_config(path: Path) -> BotConfig:
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     validate_params(raw)
     general = require_section(raw, "general")
+    executor_kind = require_text(require_section(raw, "executor"), "executor_kind")
     signaler = parse_signaler(raw)
     account = require_section(raw, "account")
-    grid = parse_grid(raw)
+    grid = parse_grid(raw) if executor_kind == "grid" else None
+    pbot = parse_pbot(raw) if executor_kind == "pbot" else None
     events = raw.get("events")
     data = raw.get("data")
     symbol = require_text(general, "symbol")
     data_config = parse_data(data) if data is not None else None
+    side = grid.side if grid is not None else require_pbot_config(pbot).side
     if isinstance(events, list) and events:
         loaded_events = tuple(parse_event(row, index) for index, row in enumerate(events))
     elif data_config is not None:
         from .data import load_events
 
-        loaded_events = load_events(symbol, require_text(general, "start"), require_text(general, "end"), grid.side, data_config, signaler.signal_kind == "manual")
+        loaded_events = load_events(symbol, require_text(general, "start"), require_text(general, "end"), side, data_config, signaler.signal_kind == "manual")
     else:
         raise RuntimeError("at least one [[events]] row or a [data] section is required")
-    name = str(general.get("name") or f"{symbol.lower()} {grid.side} grid")
+    name = str(general.get("name") or f"{symbol.lower()} {side} {executor_kind}")
     bot = BotConfig(
         name=name,
         symbol=symbol,
@@ -156,6 +172,7 @@ def load_bot_config(path: Path) -> BotConfig:
             leverage=float(account.get("leverage") or 1.0),
         ),
         grid=grid,
+        pbot=pbot,
         events=loaded_events,
         raw=raw,
         data=data_config,
@@ -178,8 +195,9 @@ def parse_signaler(raw: dict[str, Any]) -> SignalerConfig:
 
 def parse_grid(raw: dict[str, Any]) -> GridConfig:
     executor = require_section(raw, "executor")
-    if require_text(executor, "executor_kind") != "grid":
-        raise RuntimeError(f"unsupported executor_kind: {require_text(executor, 'executor_kind')}")
+    executor_kind = require_text(executor, "executor_kind")
+    if executor_kind != "grid":
+        raise RuntimeError(f"unsupported executor_kind: {executor_kind}")
     grid = child_section(executor, "executor", "grid")
     return GridConfig(
         side=require_text(grid, "side"),
@@ -190,6 +208,55 @@ def parse_grid(raw: dict[str, Any]) -> GridConfig:
         levels=require_int(grid, "levels"),
         reserve_pct=float(grid.get("reserve_pct", 5.0)),
     )
+
+
+def parse_pbot(raw: dict[str, Any]) -> PbotConfig:
+    executor = require_section(raw, "executor")
+    pbot = child_section(executor, "executor", "pbot")
+    return PbotConfig(
+        side=require_text(pbot, "side"),
+        entry_price=require_number(pbot, "entry_price"),
+        investment=require_number(pbot, "investment"),
+        risk_pct=require_number(pbot, "risk_pct"),
+        stop_loss_pct=require_number(pbot, "stop_loss_pct"),
+        add_r_multiples=number_tuple(pbot.get("add_r_multiples"), "add_r_multiples"),
+        add_size_multipliers=number_tuple(pbot.get("add_size_multipliers"), "add_size_multipliers"),
+        trail_r_multiple=float(pbot.get("trail_r_multiple", 1.0)),
+    )
+
+
+def require_grid_config(config: BotConfig | GridConfig | None) -> GridConfig:
+    if isinstance(config, GridConfig):
+        return config
+    if isinstance(config, BotConfig) and config.grid is not None:
+        return config.grid
+    raise RuntimeError("missing grid config")
+
+
+def require_pbot_config(config: BotConfig | PbotConfig | None) -> PbotConfig:
+    if isinstance(config, PbotConfig):
+        return config
+    if isinstance(config, BotConfig) and config.pbot is not None:
+        return config.pbot
+    raise RuntimeError("missing pbot config")
+
+
+def executor_side(config: BotConfig) -> str:
+    if config.grid is not None:
+        return config.grid.side
+    return require_pbot_config(config).side
+
+
+def executor_entry_price(config: BotConfig) -> float:
+    if config.grid is not None:
+        return config.grid.entry_price
+    return require_pbot_config(config).entry_price
+
+
+def executor_investment(config: BotConfig) -> float:
+    if config.grid is not None:
+        return config.grid.investment
+    return require_pbot_config(config).investment
 
 
 def parse_event(row: Any, index: int) -> Event:
@@ -267,6 +334,17 @@ def require_int(data: dict[str, Any], key: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise RuntimeError(f"missing {key}")
     return value
+
+
+def number_tuple(value: Any, key: str) -> tuple[float, ...]:
+    if not isinstance(value, list) or not value:
+        raise RuntimeError(f"missing {key}")
+    output = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int | float):
+            raise RuntimeError(f"{key} must contain numbers")
+        output.append(float(item))
+    return tuple(output)
 
 
 def optional_bool(data: dict[str, Any], key: str, default: bool) -> bool:

@@ -20,6 +20,7 @@ from research.gridsim.data import kline_files, timeframe_to_us
 from research.gridsim.executors.grid import chart_display as grid_chart_display
 from research.gridsim.runner import ManualGridRunner
 from research.gridsim.signalers.manual import chart_display as manual_signaler_chart_display
+from research.gridsim.sweep import SweepManager
 
 
 class GridSimTests(unittest.TestCase):
@@ -54,6 +55,151 @@ class GridSimTests(unittest.TestCase):
         self.assertEqual((starts[0]["lower"], starts[0]["upper"]), (97.0, 105.0))
         self.assertEqual((starts[1]["lower"], starts[1]["upper"]), (95.0, 103.0))
         self.assertGreater(len(executors[1].ledger.fills), 0)
+
+    def test_pbot_cascades_after_winning_move_and_exits_profitably(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pbot.toml"
+            path.write_text(
+                """
+[general]
+name = "pbot smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "pbot"
+
+[executor.pbot]
+side = "long"
+entry_price = 100
+investment = 1000
+risk_pct = 0.25
+stop_loss_pct = 2
+add_r_multiples = [1]
+add_size_multipliers = [0.5]
+trail_r_multiple = 1
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "pbot-long"
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 102
+ask = 102
+
+[[events]]
+kind = "quote"
+ts = 4
+bid = 101
+ask = 101
+""".strip(),
+                encoding="utf-8",
+            )
+
+            config = load_bot_config(path)
+            output = ManualGridRunner(config).run()
+            executor = output.executors()[0]
+
+            self.assertIsNotNone(config.pbot)
+            self.assertEqual(executor.name, "pbot")
+            self.assertTrue(any(event["kind"] == "pbot_add" for event in executor.events))
+            self.assertEqual(len(executor.ledger.positions), 2)
+            self.assertTrue(all(position.status == "closed" for position in executor.ledger.positions.values()))
+            self.assertGreater(executor.ledger.realized_pnl(), 0)
+
+    def test_pbot_post_add_stop_exits_at_modeled_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pbot_stop.toml"
+            path.write_text(
+                """
+[general]
+name = "pbot stop smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "pbot"
+
+[executor.pbot]
+side = "long"
+entry_price = 100
+investment = 1000
+risk_pct = 0.25
+stop_loss_pct = 2
+add_r_multiples = [1]
+add_size_multipliers = [0.5]
+trail_r_multiple = 1
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "pbot-long"
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 102
+ask = 102
+
+[[events]]
+kind = "quote"
+ts = 4
+bid = 100.5
+ask = 100.5
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            executor = output.executors()[0]
+            stop = next(event for event in executor.events if event["kind"] == "executor_stop")
+            stop_price = float(stop["stop_price"])
+            exit_prices = [fill.price for fill in executor.ledger.fills if fill.ts == 4]
+
+            self.assertEqual(stop["reason"], "stop")
+            self.assertTrue(all(price == stop_price for price in exit_prices))
+            self.assertGreaterEqual(round(executor.ledger.realized_pnl(), 8), 0)
 
     def test_chart_display_ownership_split(self) -> None:
         config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
@@ -170,6 +316,8 @@ class GridSimTests(unittest.TestCase):
             self.assertEqual(payload["stats"]["botruns"], 2)
             self.assertIn("net_profit_pct", payload["stats"])
             self.assertIn("apr_pct", payload["stats"])
+            self.assertIn("max_drawdown", payload["stats"])
+            self.assertIn("max_drawdown_pct", payload["stats"])
             self.assertEqual(payload["stats"]["wins"] + payload["stats"]["losses"] + payload["stats"]["flats"], 2)
             self.assertEqual(len(payload["botruns"]), 2)
             self.assertIn("investment", payload["botruns"][0])
@@ -481,6 +629,89 @@ ask = 100
 
         with self.assertRaisesRegex(RuntimeError, "outside source quote range"):
             validate_ohlc_rows(rows, quotes)
+
+    def test_sweep_summary_reads_config_and_executor_stats(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "sweepruns/sr_1_1"
+            run_dir.mkdir(parents=True)
+            config_path = run_dir / "sr_1_1.config.toml"
+            config_path.write_text(
+                """
+[general]
+name = "summary smoke"
+symbol = "BTCUSDT"
+start = "2025-01-01"
+end = "2025-03-31"
+opp_executor = true
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+entry_price = 100
+investment = 2000
+sigdir_pct = 5
+oppdir_pct = 10
+levels = 11
+reserve_pct = 5
+""".strip(),
+                encoding="utf-8",
+            )
+            manager = SweepManager(root / "sweeps.db", root / "sweeps", root / "sweepruns")
+            manager.init_db()
+            result = {
+                "status": "complete",
+                "timing_seconds": 1.25,
+                "stats": {"botruns": 2, "wins": 1, "losses": 1, "net_pnl": 10.0, "apr_pct": 4.0, "max_drawdown": 3.0, "max_drawdown_pct": 0.03},
+                "executors": [
+                    {"index": 1, "title": "Executor 1", "stats": {"botruns": 1, "wins": 1, "losses": 0, "net_pnl": 25.0, "apr_pct": 10.0, "max_drawdown": 0.0}},
+                    {"index": 2, "title": "Executor 2", "stats": {"botruns": 1, "wins": 0, "losses": 1, "net_pnl": -15.0, "apr_pct": -6.0}},
+                ],
+            }
+            with closing(manager.connect()) as con:
+                con.execute(
+                    """
+                    insert into sweep (sweep_id, config_path, doc, status, generated_count, created_at, updated_at)
+                    values (1, ?, 'summary smoke', 'complete', 1, 'now', 'now')
+                    """,
+                    (str(root / "sweeps/s1.config.toml"),),
+                )
+                con.execute(
+                    """
+                    insert into sweeprun (sweep_id, run_no, run_id, status, config_path, run_dir, db_path, result_json, created_at)
+                    values (1, 1, 'sr_1_1', 'complete', ?, ?, ?, ?, 'now')
+                    """,
+                    (str(config_path), str(run_dir), str(run_dir / "sr_1_1.db"), json.dumps(result)),
+                )
+                con.commit()
+
+            combined = manager.summary(1)
+            self.assertEqual(combined[0]["metric_scope"], "combined")
+            self.assertEqual(combined[0]["symbol"], "BTCUSDT")
+            self.assertEqual(combined[0]["start"], "2025-01-01")
+            self.assertEqual(combined[0]["ema_fast"], 9)
+            self.assertEqual(combined[0]["ema_regime"], 200)
+            self.assertEqual(combined[0]["net_pnl"], 10.0)
+            self.assertEqual(combined[0]["max_drawdown"], 3.0)
+            self.assertEqual(combined[0]["timing_seconds"], 1.25)
+
+            executor = manager.summary(1, executor=1)
+            self.assertEqual(executor[0]["metric_scope"], "Executor 1")
+            self.assertEqual(executor[0]["botruns"], 1)
+            self.assertEqual(executor[0]["net_pnl"], 25.0)
+            self.assertEqual(executor[0]["max_drawdown"], 0.0)
 
 
 if __name__ == "__main__":

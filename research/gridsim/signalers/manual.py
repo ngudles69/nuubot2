@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from nuubot.executors.grid.grid import GridPlan
-
 from ..chart_items import bucket_index, chart_time, marker_item
-from ..config import BotConfig, Event, require_section, require_text
+from ..config import BotConfig, Event, executor_entry_price, require_section, require_text
 
 
 KIND = "manual"
@@ -35,7 +33,7 @@ def signals(rows: tuple[dict[str, Any], ...]) -> tuple[Event, ...]:
 
 def chart_display(
     config: BotConfig,
-    plan: GridPlan,
+    plan: object,
     quote_ts: list[int],
     signals: list[Event] | None = None,
     rows: list[dict[str, Any]] | None = None,
@@ -43,7 +41,7 @@ def chart_display(
     markers = []
     for event in signals if signals is not None else [row for row in config.events if row.kind == "signal"]:
         side = event.side if event.side in {"long", "short"} else plan.side
-        price = signal_marker_price(event, side, quote_ts, rows, config.grid.entry_price)
+        price = signal_marker_price(event, side, quote_ts, rows, executor_entry_price(config))
         markers.append(
             {
                 "name": f"{side} signal",

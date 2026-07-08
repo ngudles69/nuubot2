@@ -52,6 +52,133 @@ create table if not exists sweeprun (
 )
 """
 
+CREATE_SWEEPRUN_SUMMARY_VIEW_SQL = """
+create view sweeprun_summary as
+select
+  sweep_id,
+  run_no,
+  run_id,
+  status,
+  config_path,
+  run_dir,
+  db_path,
+  started_at,
+  ended_at,
+  error_text,
+  json_extract(result_json, '$.config.symbol') as symbol,
+  json_extract(result_json, '$.config.start') as start,
+  json_extract(result_json, '$.config.end') as end,
+  json_extract(result_json, '$.config.opp_executor') as opp_executor,
+  json_extract(result_json, '$.config.signal_kind') as signal_kind,
+  json_extract(result_json, '$.config.executor_kind') as executor_kind,
+  json_extract(result_json, '$.config.ema_fast') as ema_fast,
+  json_extract(result_json, '$.config.ema_slow') as ema_slow,
+  json_extract(result_json, '$.config.ema_regime') as ema_regime,
+  json_extract(result_json, '$.config.interval_signal') as interval_signal,
+  json_extract(result_json, '$.config.interval_regime') as interval_regime,
+  json_extract(result_json, '$.config.side') as side,
+  json_extract(result_json, '$.config.investment') as investment,
+  json_extract(result_json, '$.config.sigdir_pct') as sigdir_pct,
+  json_extract(result_json, '$.config.oppdir_pct') as oppdir_pct,
+  json_extract(result_json, '$.config.levels') as levels,
+  json_extract(result_json, '$.config.reserve_pct') as reserve_pct,
+  json_extract(result_json, '$.config.risk_pct') as risk_pct,
+  json_extract(result_json, '$.config.stop_loss_pct') as stop_loss_pct,
+  json_extract(result_json, '$.config.add_r_multiples') as add_r_multiples,
+  json_extract(result_json, '$.config.add_size_multipliers') as add_size_multipliers,
+  json_extract(result_json, '$.config.trail_r_multiple') as trail_r_multiple,
+  json_extract(result_json, '$.stats.botruns') as botruns,
+  json_extract(result_json, '$.stats.wins') as wins,
+  json_extract(result_json, '$.stats.losses') as losses,
+  json_extract(result_json, '$.stats.flats') as flats,
+  json_extract(result_json, '$.stats.net_pnl') as net_profit,
+  json_extract(result_json, '$.stats.net_pnl') as net_pnl,
+  json_extract(result_json, '$.stats.net_profit_pct') as net_profit_pct,
+  json_extract(result_json, '$.stats.apr_pct') as apr_pct,
+  json_extract(result_json, '$.stats.max_drawdown_source') as max_dd_source,
+  json_extract(result_json, '$.stats.max_drawdown') as max_dd,
+  json_extract(result_json, '$.stats.max_drawdown_pct') as max_dd_pct,
+  json_extract(result_json, '$.stats.total_drawdown') as total_dd,
+  json_extract(result_json, '$.stats.average_drawdown') as average_dd,
+  json_extract(result_json, '$.stats.longest_drawdown') as longest_dd,
+  json_extract(result_json, '$.stats.botrun_max_drawdown') as botrun_max_dd,
+  json_extract(result_json, '$.stats.botrun_max_drawdown_pct') as botrun_max_dd_pct,
+  json_extract(result_json, '$.stats.gross_profit') as gross_profit,
+  json_extract(result_json, '$.stats.gross_loss') as gross_loss,
+  json_extract(result_json, '$.stats.expected_value') as expected_value,
+  json_extract(result_json, '$.stats.profit_factor') as profit_factor,
+  json_extract(result_json, '$.stats.payoff_ratio') as payoff_ratio,
+  json_extract(result_json, '$.stats.fees') as fees,
+  json_extract(result_json, '$.stats.ending_equity') as ending_equity,
+  json_extract(result_json, '$.timing_seconds') as timing_seconds
+from sweeprun
+"""
+
+CREATE_SWEEPRUN_EXECUTOR_SUMMARY_VIEW_SQL = """
+create view sweeprun_executor_summary as
+select
+  r.sweep_id,
+  r.run_no,
+  r.run_id,
+  r.status,
+  r.config_path,
+  r.run_dir,
+  r.db_path,
+  r.started_at,
+  r.ended_at,
+  r.error_text,
+  json_extract(e.value, '$.index') as executor_index,
+  json_extract(e.value, '$.name') as executor_name,
+  json_extract(e.value, '$.title') as executor_title,
+  json_extract(r.result_json, '$.config.symbol') as symbol,
+  json_extract(r.result_json, '$.config.start') as start,
+  json_extract(r.result_json, '$.config.end') as end,
+  json_extract(r.result_json, '$.config.opp_executor') as opp_executor,
+  json_extract(r.result_json, '$.config.signal_kind') as signal_kind,
+  json_extract(r.result_json, '$.config.executor_kind') as executor_kind,
+  json_extract(r.result_json, '$.config.ema_fast') as ema_fast,
+  json_extract(r.result_json, '$.config.ema_slow') as ema_slow,
+  json_extract(r.result_json, '$.config.ema_regime') as ema_regime,
+  json_extract(r.result_json, '$.config.interval_signal') as interval_signal,
+  json_extract(r.result_json, '$.config.interval_regime') as interval_regime,
+  json_extract(r.result_json, '$.config.side') as side,
+  json_extract(r.result_json, '$.config.investment') as investment,
+  json_extract(r.result_json, '$.config.sigdir_pct') as sigdir_pct,
+  json_extract(r.result_json, '$.config.oppdir_pct') as oppdir_pct,
+  json_extract(r.result_json, '$.config.levels') as levels,
+  json_extract(r.result_json, '$.config.reserve_pct') as reserve_pct,
+  json_extract(r.result_json, '$.config.risk_pct') as risk_pct,
+  json_extract(r.result_json, '$.config.stop_loss_pct') as stop_loss_pct,
+  json_extract(r.result_json, '$.config.add_r_multiples') as add_r_multiples,
+  json_extract(r.result_json, '$.config.add_size_multipliers') as add_size_multipliers,
+  json_extract(r.result_json, '$.config.trail_r_multiple') as trail_r_multiple,
+  json_extract(e.value, '$.stats.botruns') as botruns,
+  json_extract(e.value, '$.stats.wins') as wins,
+  json_extract(e.value, '$.stats.losses') as losses,
+  json_extract(e.value, '$.stats.flats') as flats,
+  json_extract(e.value, '$.stats.net_pnl') as net_profit,
+  json_extract(e.value, '$.stats.net_pnl') as net_pnl,
+  json_extract(e.value, '$.stats.net_profit_pct') as net_profit_pct,
+  json_extract(e.value, '$.stats.apr_pct') as apr_pct,
+  json_extract(e.value, '$.stats.max_drawdown_source') as max_dd_source,
+  json_extract(e.value, '$.stats.max_drawdown') as max_dd,
+  json_extract(e.value, '$.stats.max_drawdown_pct') as max_dd_pct,
+  json_extract(e.value, '$.stats.total_drawdown') as total_dd,
+  json_extract(e.value, '$.stats.average_drawdown') as average_dd,
+  json_extract(e.value, '$.stats.longest_drawdown') as longest_dd,
+  json_extract(e.value, '$.stats.botrun_max_drawdown') as botrun_max_dd,
+  json_extract(e.value, '$.stats.botrun_max_drawdown_pct') as botrun_max_dd_pct,
+  json_extract(e.value, '$.stats.gross_profit') as gross_profit,
+  json_extract(e.value, '$.stats.gross_loss') as gross_loss,
+  json_extract(e.value, '$.stats.expected_value') as expected_value,
+  json_extract(e.value, '$.stats.profit_factor') as profit_factor,
+  json_extract(e.value, '$.stats.payoff_ratio') as payoff_ratio,
+  json_extract(e.value, '$.stats.fees') as fees,
+  json_extract(e.value, '$.stats.ending_equity') as ending_equity,
+  json_extract(r.result_json, '$.timing_seconds') as timing_seconds
+from sweeprun r, json_each(r.result_json, '$.executors') e
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class GeneratedSweeprun:
@@ -112,6 +239,33 @@ class SweepManager:
         self.init_db()
         with closing(self.connect()) as con:
             return [dict(row) for row in con.execute("select sweep_id, status, generated_count, config_path, updated_at from sweep order by sweep_id")]
+
+    def summary(self, sweep_id: int | None = None, executor: int | None = None, sort_by: str = "net_pnl", limit: int | None = None) -> list[dict[str, Any]]:
+        self.init_db()
+        where = ""
+        params: list[Any] = []
+        if sweep_id is not None:
+            where = "where sweep_id = ?"
+            params.append(sweep_id)
+        with closing(self.connect()) as con:
+            rows = [
+                dict(row)
+                for row in con.execute(
+                    f"""
+                    select sweep_id, run_no, run_id, status, config_path, run_dir,
+                           result_json, error_text, started_at, ended_at
+                    from sweeprun
+                    {where}
+                    order by sweep_id, run_no
+                    """,
+                    params,
+                )
+            ]
+        output = [sweeprun_summary(row, executor) for row in rows]
+        output.sort(key=lambda row: summary_sort_value(row, sort_by), reverse=True)
+        if limit is not None:
+            output = output[: max(0, int(limit))]
+        return output
 
     def sweeprun_spec(self, sweep_id: int, run_no: int) -> SweeprunSpec:
         self.init_db()
@@ -203,6 +357,10 @@ class SweepManager:
         with closing(self.connect()) as con:
             con.execute(CREATE_SWEEP_SQL)
             con.execute(CREATE_SWEEPRUN_SQL)
+            con.execute("drop view if exists sweeprun_summary")
+            con.execute("drop view if exists sweeprun_executor_summary")
+            con.execute(CREATE_SWEEPRUN_SUMMARY_VIEW_SQL)
+            con.execute(CREATE_SWEEPRUN_EXECUTOR_SUMMARY_VIEW_SQL)
             con.commit()
 
     def connect(self) -> sqlite3.Connection:
@@ -268,8 +426,154 @@ def run_sweeprun_worker(spec: SweeprunSpec) -> dict[str, Any]:
         "run_id": spec.run_id,
         "status": "complete",
         "timing_seconds": round(perf_counter() - started, 6),
+        "config": sweep_config_summary(spec.config_path),
         "stats": result.get("stats", {}),
+        "executors": compact_executor_results(result.get("executors", [])),
     }
+
+
+def sweeprun_summary(row: dict[str, Any], executor: int | None) -> dict[str, Any]:
+    result = parse_json_object(row.get("result_json"))
+    config = result.get("config")
+    if not isinstance(config, dict):
+        config = sweep_config_summary(Path(str(row["config_path"])))
+    stats, metric_scope = metric_stats(result, executor)
+    output: dict[str, Any] = {
+        "sweep_id": row["sweep_id"],
+        "run_no": row["run_no"],
+        "run_id": row["run_id"],
+        "status": row["status"],
+        "metric_scope": metric_scope,
+        "config_path": row["config_path"],
+        "run_dir": row["run_dir"],
+        "started_at": row["started_at"],
+        "ended_at": row["ended_at"],
+        "error_text": row["error_text"],
+    }
+    output.update(config)
+    for key in (
+        "botruns",
+        "wins",
+        "losses",
+        "flats",
+        "positions",
+        "orders",
+        "fills",
+        "canceled_orders",
+        "net_pnl",
+        "net_profit_pct",
+        "apr_pct",
+        "gross_profit",
+        "gross_loss",
+        "expected_value",
+        "profit_factor",
+        "payoff_ratio",
+        "max_drawdown_source",
+        "max_drawdown",
+        "max_drawdown_pct",
+        "total_drawdown",
+        "average_drawdown",
+        "longest_drawdown",
+        "botrun_max_drawdown",
+        "botrun_max_drawdown_pct",
+        "fees",
+        "ending_equity",
+    ):
+        output[key] = stats.get(key)
+    timing = result.get("timing_seconds")
+    output["timing_seconds"] = timing if isinstance(timing, int | float) else None
+    return output
+
+
+def metric_stats(result: dict[str, Any], executor: int | None) -> tuple[dict[str, Any], str]:
+    if executor is None:
+        stats = result.get("stats")
+        return stats if isinstance(stats, dict) else {}, "combined"
+    executors = result.get("executors")
+    if not isinstance(executors, list) or executor < 1 or executor > len(executors):
+        return {}, f"executor_{executor}"
+    row = executors[executor - 1]
+    if not isinstance(row, dict):
+        return {}, f"executor_{executor}"
+    title = str(row.get("title") or f"Executor {executor}")
+    stats = row.get("stats")
+    return stats if isinstance(stats, dict) else {}, title
+
+
+def compact_executor_results(rows: Any) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        return []
+    output = []
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            continue
+        output.append(
+            {
+                "index": index,
+                "name": row.get("name"),
+                "title": row.get("title") or f"Executor {index}",
+                "stats": row.get("stats") if isinstance(row.get("stats"), dict) else {},
+            }
+        )
+    return output
+
+
+def sweep_config_summary(path: Path) -> dict[str, Any]:
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    general = raw.get("general") if isinstance(raw.get("general"), dict) else {}
+    signaler = raw.get("signaler") if isinstance(raw.get("signaler"), dict) else {}
+    executor = raw.get("executor") if isinstance(raw.get("executor"), dict) else {}
+    signal_kind = str(signaler.get("signal_kind") or "")
+    executor_kind = str(executor.get("executor_kind") or "")
+    signal_params = signaler.get(signal_kind) if isinstance(signaler.get(signal_kind), dict) else {}
+    executor_params = executor.get(executor_kind) if isinstance(executor.get(executor_kind), dict) else {}
+    output: dict[str, Any] = {
+        "symbol": general.get("symbol"),
+        "start": general.get("start"),
+        "end": general.get("end"),
+        "opp_executor": bool(general.get("opp_executor", False)),
+        "signal_kind": signal_kind or None,
+        "executor_kind": executor_kind or None,
+    }
+    for key in ("ema_fast", "ema_slow", "interval_signal", "ema_regime", "interval_regime"):
+        output[key] = signal_params.get(key)
+    for key in (
+        "side",
+        "investment",
+        "sigdir_pct",
+        "oppdir_pct",
+        "levels",
+        "reserve_pct",
+        "risk_pct",
+        "stop_loss_pct",
+        "add_r_multiples",
+        "add_size_multipliers",
+        "trail_r_multiple",
+    ):
+        output[key] = executor_params.get(key)
+    return output
+
+
+def parse_json_object(value: Any) -> dict[str, Any]:
+    if not isinstance(value, str) or not value.strip():
+        return {}
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def summary_sort_value(row: dict[str, Any], key: str) -> tuple[int, float | str]:
+    value = row.get(key)
+    if isinstance(value, int | float):
+        return (1, float(value))
+    if value is None:
+        return (0, "")
+    return (1, str(value))
 
 
 def expand_sweep(sweep_id: int, raw: dict[str, Any], root: Path) -> list[GeneratedSweeprun]:

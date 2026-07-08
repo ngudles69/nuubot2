@@ -1,0 +1,65 @@
+[sweep]
+doc = """
+Sweep 2: EMA-cross pbot comparison against Sweep 1 Executor 1.
+Uses the same BTCUSDT data windows and EMA-cross parameter family as Sweep 1.
+The only intended executor change is grid Executor 1 baseline versus pbot,
+with no opposite executor.
+"""
+
+[[sweep.date_ranges]]
+start = "2025-01-01"
+end = "2025-03-31"
+
+[[sweep.date_ranges]]
+start = "2025-04-01"
+end = "2025-06-30"
+
+[sweep.parameters.signaler.emacross]
+ema_fast = { start = 7, stop = 11, step = 2 }
+ema_regime = [100, 200]
+
+[general]
+name = "btc 2025 ema pbot sweep"
+symbol = "BTCUSDT"
+start = "2025-01-01"
+end = "2025-03-31"
+opp_executor = false
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[risk]
+risk_kind = "research"
+
+[executor]
+executor_kind = "pbot"
+
+[executor.pbot]
+side = "long"
+entry_price = 100
+investment = 2000
+risk_pct = 0.25
+stop_loss_pct = 2
+add_r_multiples = [1, 2, 3]
+add_size_multipliers = [0.5, 0.5, 0.25]
+trail_r_multiple = 1
+
+[data]
+source = "nautilus_quotes"
+data_root = "/home/pc/workspace/data"
+timeframe = "1m"
+
+[account]
+name = "research"
+starting_equity = 10000
+leverage = 1
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+slippage_pct = 0.03

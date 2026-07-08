@@ -1,15 +1,189 @@
 # HANDOFF-RESEARCH.md
 
-Last updated: 2026-07-08
+Last updated: 2026-07-09
 
 ## Focus
 
-- Worktree: `D:\rust\nuubot2-research`.
+- Worktree: `/home/pc/nuunuu/nuubot2`.
 - Current lane: GridSim / grid-bot research.
+- This handoff is the temporary quick-capture doc. Promote confirmed points to
+  `AGENTS.md`, `wiki/project.md`, or focused wiki pages during a later cleanup
+  pass.
 - Keep GridSim research under `research/gridsim/**`,
   `wiki/research/gridsim/**`, and `workspace/research/gridsim/**`.
 - Runtime manager DB: `workspace/research/gridsim/gridsim.db`.
 - Root command: `./gridsim.sh`.
+
+## Current Capture
+
+- Status: complete for temporary capture.
+- Captured today's context in this handoff before any durable wiki/AGENTS
+  cleanup:
+  - Sweep 1 quick-start facts and query;
+  - defensive pyramid executor principles;
+  - explicit rule that pyramid is not DCA and only cascades entries while
+    winning;
+  - no-modeled-loss-after-first-cascade invariant, with only unforeseen
+    black-swan slippage/gap risk treated as an exception;
+  - strategy principles are still temporary here; root `AGENTS.md` only has a
+    routing pointer into the research workspace, and `wiki/project.md` has not
+    yet been updated.
+
+## Current Work
+
+- Status: code and reruns complete for `pbot` v1 and Sweep 2 comparison;
+  adversarial review agents are checking code/results before final conclusion.
+- Task: start the post-documentation work by making sweep results easier to
+  summarize and compare before implementing `pbot`.
+- Completed changes:
+  - root `AGENTS.md` now points GridSim readers to
+    `workspace/research/gridsim/AGENTS.md`;
+  - `workspace/research/gridsim/AGENTS.md` points sweep/test evidence readers
+    to `workspace/research/gridsim/sweeps/AGENTS.md`;
+  - `workspace/research/gridsim/sweeps/AGENTS.md` is the quick index for sweep
+    purpose, variations, and result summaries;
+  - Sweep 1 is documented as a baseline smoke test for simple EMA-cross plus a
+    grid executor with mirrored/opposite-side executor, not a profitability
+    claim;
+  - added `workspace/research/gridsim/sweeps/AGENTS.md` with Sweep 1 context,
+    quick commands, raw SQLite query, and current Executor 1 baseline;
+  - added `./gridsim.sh sweep summary [sweep_id] [--executor N] [--sort KEY]
+    [--limit N]`;
+  - sweep summaries now read config parameters plus compact stats from
+    `sweeprun.result_json`;
+  - future sweep DB rows now store compact config and per-executor stats;
+  - fixed `write_result()` so sweep DB writers can receive executor stats
+    without returning full chart/report payloads.
+- SQL/heatmap requirement now captured: sweep configs/results should be
+  queryable with simple SQL columns, for example `ema_fast`, `ema_slow`,
+  `ema_regime`, `net_profit`, and `max_dd`, so result surfaces can plot
+  2D/3D parameter heatmaps.
+- SQL query views are now available after DB init:
+  - `sweeprun_summary` for combined run metrics;
+  - `sweeprun_executor_summary` for per-executor metrics.
+- Verified query shape:
+
+```sql
+select run_no, ema_fast, ema_slow, ema_regime, net_profit, max_dd
+from sweeprun_summary
+where sweep_id = 1
+order by net_profit desc;
+```
+
+- Verified Executor 1 baseline query:
+
+```sql
+select run_no, executor_index, ema_fast, ema_slow, ema_regime, net_profit, max_dd
+from sweeprun_executor_summary
+where sweep_id = 1 and executor_index = 1
+order by net_profit desc;
+```
+
+- Drawdown is now stored in summary stats. `max_dd`/`max_dd_pct` use
+  equity-series drawdown over quote-time equity. Botrun-sequence drawdown is
+  retained separately as `botrun_max_drawdown` and
+  `botrun_max_drawdown_pct`.
+- Reran Sweep 1 with equity-series DD:
+  `./gridsim.sh sweep run 1 --workers 8`.
+- Sweep 1 rerun result after adversarial fixes: 12/12 complete, wall time
+  `102.980476s`.
+- Best Sweep 1 Executor 1 baseline for `pbot` comparison is `sr_1_3` /
+  `sr_1_4`: `net_pnl = 224.10924304`, `apr_pct = 9.26918044`,
+  equity `max_dd = 139.22173474`, `max_dd_pct = 1.37151683`,
+  `wins = 8`, `losses = 1`.
+- Root `AGENTS.md` now only points GridSim readers to the research workspace
+  notes; it does not yet contain the full strategy-principle cleanup.
+- Verification passed:
+  - `uv run python tests/test_gridsim.py`
+  - `uv run python -m compileall research/gridsim tests/test_gridsim.py`
+  - `git diff --check`
+  - direct SQLite queries against `sweeprun_summary` and
+    `sweeprun_executor_summary`
+- Completed task:
+  - created the first `pbot` executor;
+  - correction from user: `pbot` is its own executor, not a DCA bot and not a
+    grid-bot variant. It may reuse small code snippets, but it must not depend
+    on grid-bot execution semantics such as grid cycling, grid exits, or
+    opposite executor behavior;
+  - created Sweep 2 using the same BTCUSDT data, date windows, and EMA-cross
+    signaler family as Sweep 1, with `opp_executor = false`;
+  - reran Sweep 1 and ran Sweep 2;
+  - compared Sweep 2 `pbot` results against Sweep 1 Executor 1 using
+    `sweeprun_executor_summary`.
+- Implementation checkpoint:
+  - `pbot` config no longer synthesizes or depends on `[executor.grid]`;
+  - `pbot` has independent entry/add/stop/exit execution behavior and does not
+    create grid-exit orders;
+  - first add is skipped unless the current quote can support a modeled
+    break-even-or-better stop after fees/slippage assumptions;
+  - pbot stops fill at the modeled stop price in backtests, so a normal
+    post-add stop models break-even-or-better behavior; gaps/slippage remain
+    the external exception;
+  - pbot initial size is capped against the planned entry/add price ladder so
+    the full cascade stays within configured `investment`;
+  - `pbot` chart/report display is a separate presentation path, not the grid
+    overlay path;
+  - equity-series drawdown marks longs to executable bid and shorts to
+    executable ask, including modeled taker exit costs;
+  - Sweep 2 config exists at `workspace/research/gridsim/sweeps/s2.config.toml`;
+  - verification passed:
+    `uv run python tests/test_gridsim.py`,
+    `uv run python -m compileall research/gridsim tests/test_gridsim.py`,
+    and `git diff --check`.
+- Sweep 2 rerun result after adversarial fixes: 12/12 complete, wall time
+  `61.064139s`.
+- Best `pbot` run is `sr_2_6`, Q1 2025, `ema_fast = 11`,
+  `ema_regime = 200`: `net_pnl = 186.28100901`,
+  `apr_pct = 7.70824037`, equity `max_dd = 175.75492479`,
+  `max_dd_pct = 1.73173689`, `profit_factor = 2.07016918`,
+  `wins = 5`, `losses = 9`, `flats = 10`.
+- Aggregate matched comparison across 12 date/EMA rows:
+  - Sweep 1 Executor 1 grid: sum `net_pnl = 1069.18`,
+    average `max_dd = 172.46`, worst `max_dd = 227.32`;
+  - Sweep 2 `pbot`: sum `net_pnl = 430.88`, average `max_dd = 183.17`,
+    worst `max_dd = 245.27`;
+  - `pbot` beat grid on profit in 4/12 matched rows and on drawdown in 6/12.
+- Current result observation: grid Executor 1 remains better overall for this
+  controlled comparison. `pbot` v1 is not a better baseline yet, but after the
+  stop fix it has more flats instead of post-add losses and improved profit.
+  It still needs more entry/exit/risk tuning.
+- Next actions if interrupted now:
+  - commit and push the current verified worktree if not already done;
+  - final response can report that grid beats `pbot` v1 overall and summarize
+    the metrics above.
+
+## Result Exploration Design Notes
+
+- Do not think of the future result explorer as only a precomputed OLAP cube.
+  The goal is ad hoc analysis over rich sweep JSON, where JSON fields can become
+  dimensions/measures on demand.
+- Result storage should support both:
+  - visual drag/drop exploration that generates SQL dynamically;
+  - LLM-driven research loops that query prior results, identify promising
+    regions or failure modes, propose remix sweeps, rerun them, and query
+    again.
+- Keep full JSON artifacts as canonical evidence. Add query/index layers around
+  JSON rather than flattening away important context.
+- Likely future shape:
+  - stable views for common fields such as `ema_fast`, `ema_slow`,
+    `ema_regime`, `net_profit`, `max_dd`, and executor-level metrics;
+  - tags for grouping/filtering sweep families such as `smoke`, `baseline`,
+    `pbot`, `grid`, `risk-test`, `emacross`, and `no-opp`;
+  - JSON-path indexing or equivalent for arbitrary fields so custom signalers,
+    custom executors, and arbitrary parameter combinations can be queried
+    without schema redesign.
+- Example target query shape:
+
+```sql
+select ema_fast, ema_slow, ema_regime, net_profit, max_dd
+from sweeprun_summary
+where sweep_id = 1;
+```
+
+- Implementation note: SQL views now cover common fields in
+  `sweeprun_summary` and `sweeprun_executor_summary`. The broader
+  JSON-path/flex/tag design should be settled before expanding beyond common
+  fields.
 
 ## Decisions
 
@@ -41,6 +215,39 @@ Last updated: 2026-07-08
   generated sweepruns, and records per-run/total timing in `sweeps.db`.
 - `./gridsim.sh sweeprun run <sweep_id> <run_no>` runs one generated config
   from a clean folder for debugging.
+
+## Strategy Direction
+
+- Align research with "best loser wins" style risk control: the goal is not to
+  avoid all losses, but to make losses small, bounded, repeatable, and
+  survivable while allowing occasional large winners.
+- Do not average down or add exposure because a losing trade "should come
+  back." Add exposure only after the market confirms the trade.
+- Treat flat outcomes as acceptable wins when risk was reduced as planned.
+- Evaluate edge over many trades and multiple sweeps, not by one trade or one
+  date window.
+- Prioritize evidence for max drawdown, worst trade, average loss,
+  consecutive losses, expectancy, payoff ratio, profit factor, return skew, and
+  time in drawdown alongside net profit and win rate.
+
+## Sweep 1 Notes
+
+- Config: `workspace/research/gridsim/sweeps/s1.config.toml`.
+- Purpose: EMA-cross grid parameter expansion over Q1 and Q2 2025 BTCUSDT.
+- Grid: `ema_fast = 7, 9, 11`, `ema_regime = 100, 200`, two date windows.
+- Output: 12/12 complete under
+  `workspace/research/gridsim/sweepruns/sr_1_<n>/`.
+- Best run pair: `sr_1_3` / `sr_1_4`, Q1 2025, `ema_fast = 9`,
+  `ema_regime = 100/200`, `net_pnl = 44.41397876`,
+  `apr_pct = 1.83696655`.
+- `ema_regime = 100` vs `200` can change emitted signal counts, but in Sweep 1
+  it did not change consumed executor lifecycles or PnL for paired runs.
+- Quick ranking query:
+
+```bash
+sqlite3 -header -column workspace/research/gridsim/sweeps.db \
+  "select run_no, run_id, json_extract(result_json,'$.stats.botruns') as botruns, json_extract(result_json,'$.stats.net_pnl') as net_pnl, json_extract(result_json,'$.stats.net_profit_pct') as net_pct, json_extract(result_json,'$.stats.apr_pct') as apr_pct, json_extract(result_json,'$.timing_seconds') as seconds from sweeprun where sweep_id=1 order by net_pnl desc;"
+```
 
 ## Current Status
 
@@ -202,6 +409,77 @@ event
 ## Blockers
 
 - None.
+
+## TODO
+
+- Sweep summary follow-up: quick-start notes and `sweep summary` are now in
+  place. Later, consider a normalized sweep-summary table/view and adding
+  drawdown metrics to stored summary facts; current summary facts live in
+  `sweeprun.result_json`.
+- Pyramid executor research: create a new executor based on defensive
+  pyramiding. This is not a DCA bot. It must cascade entries only when the
+  active setup is already winning. Initial position is small and signal-backed;
+  add only to winners at predefined `R` milestones; never average down by
+  default. Once the setup is past the first entry and has earned the first
+  cascade/add, the planned stop state should make the combined setup breakeven
+  or profitable; from that point there should be no modeled chance of losing
+  the setup, except for unforeseen slippage or gaps in abnormal/black-swan
+  market conditions. That exception must be tracked separately from normal
+  modeled strategy loss. Move stops after each add so remaining risk shrinks,
+  reaches breakeven, or locks profit; cap risk per setup, total exposure, max
+  adds, daily loss, bot drawdown, and consecutive-loss pause. First backtest
+  variants should cover risk percent, add spacing, add size,
+  fixed/ATR/structure stops, ATR/EMA/swing trailing, max adds,
+  signal-flip/time/regime exits, and regime filters.
+- Recommended next order: promote confirmed strategy principles from this
+  temporary handoff into durable docs, then start the first pyramid bot
+  executor, named `pbot`.
+- Sweep summaries are now easy to query with `./gridsim.sh sweep summary`;
+  use that command to compare future sweeps/runs.
+- `pbot` intent: first entry is deliberately small; if the setup wins and
+  reaches predefined milestones, add on, then add on again while moving stops
+  so the combined setup cannot model a normal loss after the first cascade.
+- After `pbot` exists, create a pyramid sweep using the same BTCUSDT data,
+  date windows, and EMA-cross signaler family as Sweep 1. Start this sweep with
+  `opp_executor = false`; do not include the opposite executor in the first
+  pyramid comparison.
+- Pyramid sweep comparison question: with the same signaler and same market
+  periods, does `pbot` beat the Sweep 1 grid executor side on both profit and
+  drawdown? Compare against Sweep 1 Executor 1 rather than the combined
+  opposite-executor result.
+- Sweep 2 intent: same conditions and data as Sweep 1, with the primary
+  difference being grid bot executor versus `pbot` executor.
+- Future sweeps should test risk-management effectiveness: reducing drawdown,
+  bounding worst trade/consecutive losses, improving payoff/expectancy, and
+  maximizing profits without allowing uncontrolled losses.
+- Also run controlled signaler/regime sweeps: keep the executor and executor
+  settings fixed, then vary signaler, signal parameters, regime filter, or
+  market-condition filter to see how entry quality affects profit, drawdown,
+  and loss profile.
+- Result storage must support LLM-driven exploration, not only visualization:
+  query prior sweeps, identify promising regions/failure modes, propose remix
+  sweeps, rerun them, and requery results. Keep rich JSON artifacts, but make
+  fields discoverable/queryable enough for agents to reason over parameters,
+  metrics, tags, regimes, custom signalers, custom executors, and arbitrary
+  parameter combinations.
+
+## Resume Order
+
+1. If resuming from this handoff, first check the current diff. Multiple files
+   are intentionally changed now: root/research/sweeps AGENTS routing, sweep
+   summary code, tests, and this handoff.
+2. Use `./gridsim.sh sweep summary 1 --executor 1 --limit 12` for the current
+   Sweep 1 Executor 1 baseline.
+3. Promote the confirmed strategy principles
+   from this handoff into durable docs (`AGENTS.md`, `wiki/project.md`, or a
+   focused wiki page) in a separate cleanup pass.
+4. Then start `pbot`, the first pyramid executor, as a distinct executor, not
+   DCA: one small signal-backed entry, winner-only cascade entries, stop
+   movement to breakeven/profit after the first cascade, and separate tracking
+   for black-swan slippage/gap risk.
+5. Create the first `pbot` sweep with the Sweep 1 EMA-cross signaler/data/date
+   windows and `opp_executor = false`, then compare `pbot` to Sweep 1 Executor
+   1 on net profit, max drawdown, worst trade, and time in drawdown.
 
 ## Files Changed
 

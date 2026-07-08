@@ -9,6 +9,7 @@ from .account_series import account_series
 from .chart_items import chart_time
 from .data import load_kline_candles, load_kline_volumes, timeframe_to_us
 from .executors.grid import chart_display as grid_chart_display
+from .executors.pbot import chart_display as pbot_chart_display
 from .runner import RunOutput
 from .signalers.emacross import chart_display as emacross_signaler_chart_display
 from .signalers.manual import chart_display as manual_signaler_chart_display
@@ -67,7 +68,10 @@ def executor_display(output: RunOutput, executor: Any, rows: list[dict[str, Any]
     view = RunOutput(output.config, executor.plan, executor.ledger, executor.events, signals=output.signals)
     items: list[dict[str, object]] = []
     items.extend(signaler_display(output, executor, rows, quote_ts))
-    items.extend(grid_chart_display(view, quote_ts))
+    if executor.name == "pbot":
+        items.extend(pbot_chart_display(view, quote_ts))
+    else:
+        items.extend(grid_chart_display(view, quote_ts))
     return items
 
 
@@ -224,7 +228,8 @@ def chart_settings() -> dict[str, Any]:
 def chart_display(output: RunOutput) -> list[dict[str, object]]:
     rows = quote_rows(output)
     quote_ts = [row["ts"] for row in rows]
+    executor_chart_display = pbot_chart_display if output.config.raw["executor"]["executor_kind"] == "pbot" else grid_chart_display
     return [
         *signaler_display(output, output, rows, quote_ts),
-        *grid_chart_display(output, quote_ts),
+        *executor_chart_display(output, quote_ts),
     ]

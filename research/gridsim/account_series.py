@@ -6,7 +6,7 @@ from typing import Any
 def account_series(rows: list[dict[str, Any]], starting_equity: float, ledger: Any) -> dict[str, list[float]]:
     return {
         "balance": balance_series(rows, starting_equity, list(ledger.positions.values())),
-        "equity": equity_series(rows, starting_equity, ledger.fills),
+        "equity": equity_series(rows, starting_equity, ledger.fills, ledger.account),
     }
 
 
@@ -27,7 +27,7 @@ def balance_series(rows: list[dict[str, Any]], starting_equity: float, positions
     return values
 
 
-def equity_series(rows: list[dict[str, Any]], starting_equity: float, fills: list[Any]) -> list[float]:
+def equity_series(rows: list[dict[str, Any]], starting_equity: float, fills: list[Any], account: Any) -> list[float]:
     ordered = sorted(fills, key=lambda fill: fill.ts)
     states: dict[str, tuple[float, float]] = {}
     values = []
@@ -49,6 +49,16 @@ def equity_series(rows: list[dict[str, Any]], starting_equity: float, fills: lis
             else:
                 states[fill.position_id] = (qty, cash)
             fill_index += 1
-        pnl = sum(cash + qty * float(row["close"]) for qty, cash in states.values())
+        pnl = sum(mark_to_market_pnl(row, qty, cash, account) for qty, cash in states.values())
         values.append(round(starting_equity + realized + pnl, 8))
     return values
+
+
+def mark_to_market_pnl(row: dict[str, Any], qty: float, cash: float, account: Any) -> float:
+    if qty > 0:
+        price = account.fill_price("sell", float(row.get("bid", row["close"])))
+        return cash + qty * price - account.fee(qty * price, "taker")
+    if qty < 0:
+        price = account.fill_price("buy", float(row.get("ask", row["close"])))
+        return cash + qty * price - account.fee(abs(qty) * price, "taker")
+    return cash
