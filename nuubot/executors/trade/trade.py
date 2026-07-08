@@ -35,7 +35,7 @@ class TradeExecutor:
         side = signal.get("side", "")
         if side not in {"long", "short"}:
             return None
-        atr_value = signal.get("atr_4h")
+        atr_value = signal.get("atr_regime")
         if atr_value is None:
             return None
         atr = float(atr_value)

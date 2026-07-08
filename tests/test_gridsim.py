@@ -14,7 +14,9 @@ from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig
 from research.gridsim.account import Account
 from research.gridsim.botmanager import BotManager
 from research.gridsim.chart import aggregate_rows, chart_display, chart_payload, quote_rows, validate_ohlc_rows
+from research.gridsim.chart_items import bucket_index
 from research.gridsim.config import BotConfig, Event, GridConfig, SignalerConfig, load_bot_config
+from research.gridsim.data import kline_files, timeframe_to_us
 from research.gridsim.executors.grid import chart_display as grid_chart_display
 from research.gridsim.runner import ManualGridRunner
 from research.gridsim.signalers.manual import chart_display as manual_signaler_chart_display
@@ -49,13 +51,16 @@ class GridSimTests(unittest.TestCase):
         self.assertEqual([row.plan.side for row in executors], ["long", "short"])
         self.assertEqual(starts[0]["ts"], starts[1]["ts"])
         self.assertEqual(stops[0]["ts"], stops[1]["ts"])
+        self.assertEqual((starts[0]["lower"], starts[0]["upper"]), (97.0, 105.0))
+        self.assertEqual((starts[1]["lower"], starts[1]["upper"]), (95.0, 103.0))
         self.assertGreater(len(executors[1].ledger.fills), 0)
 
     def test_chart_display_ownership_split(self) -> None:
         config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         output = ManualGridRunner(config).run()
-        quote_ts = [row["ts"] for row in quote_rows(output)]
-        signaler_items = manual_signaler_chart_display(output.config, output.plan, quote_ts, output.signals)
+        rows = quote_rows(output)
+        quote_ts = [row["ts"] for row in rows]
+        signaler_items = manual_signaler_chart_display(output.config, output.plan, quote_ts, output.signals, rows)
         executor_items = grid_chart_display(output, quote_ts)
         self.assertEqual(chart_display(output), [*signaler_items, *executor_items])
         self.assertTrue(any(item["kind"] == "marker" for item in signaler_items))
@@ -66,7 +71,7 @@ class GridSimTests(unittest.TestCase):
         hour = 3_600_000
         events = (
             Event("quote", 0, bid=10.0, ask=10.0),
-            Event("quote", hour, bid=9.0, ask=9.0),
+            Event("quote", hour, bid=10.0, ask=10.0),
             Event("quote", 2 * hour, bid=12.0, ask=12.0),
             Event("quote", 3 * hour, bid=12.0, ask=12.0),
             Event("quote", 3 * hour + 1000, bid=11.9, ask=12.1),
@@ -77,18 +82,41 @@ class GridSimTests(unittest.TestCase):
             symbol="BTCUSDT",
             start="smoke",
             end="smoke",
-            signaler=SignalerConfig("emacross", fast=1, slow=2),
+            signaler=SignalerConfig("emacross", ema_fast=1, ema_slow=2),
             account=Account("research", 10000, 0.05, 0.05, 0.03, 1),
             grid=GridConfig("long", 10, 1000, 5, 5, 5, 5),
             events=events,
             raw={
-                "signaler": {"signal_kind": "emacross"},
+                "signaler": {
+                    "signal_kind": "emacross",
+                    "emacross": {
+                        "ema_fast": 1,
+                        "ema_slow": 2,
+                        "interval_signal": "1h",
+                        "ema_regime": 200,
+                        "interval_regime": "1h",
+                    },
+                },
                 "risk": {"risk_kind": "research"},
-                "executor": {"executor_kind": "grid"},
+                "executor": {
+                    "executor_kind": "grid",
+                    "grid": {
+                        "side": "long",
+                        "entry_price": 10,
+                        "investment": 1000,
+                        "sigdir_pct": 5,
+                        "oppdir_pct": 5,
+                        "levels": 5,
+                        "reserve_pct": 5,
+                    },
+                    "trade": {"risk_pct": 2},
+                },
             },
+            opp_executor=True,
         )
         output = ManualGridRunner(config).run()
         starts = [next(row for row in executor.events if row["kind"] == "executor_start") for executor in output.executors()]
+        payload = chart_payload(output)
 
         self.assertEqual(output.signals[0].ts, 3 * hour)
         self.assertEqual(output.signals[0].crossover_bar_ts, 2 * hour)
@@ -102,6 +130,12 @@ class GridSimTests(unittest.TestCase):
         self.assertAlmostEqual(starts[1]["upper"], 12.495)
         self.assertEqual(starts[0]["signal_id"], output.signals[0].signal_id)
         self.assertGreater(starts[0]["ts"], starts[0]["signal_ts"])
+        for bot in payload["bots"].values():
+            line_names = {item["name"] for item in bot["chart_display"] if item["kind"] == "line"}
+            marker_names = {item["name"] for item in bot["chart_display"] if item["kind"] == "marker"}
+            self.assertIn("EMA 1", line_names)
+            self.assertIn("EMA 2", line_names)
+            self.assertIn("Bull Cross", marker_names)
 
     def test_botmanager_create_and_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,22 +162,57 @@ class GridSimTests(unittest.TestCase):
             self.assertEqual(payload["config_file"], "config.toml")
             self.assertEqual(payload["db_file"], "bot_1.db")
             self.assertEqual(Path(manager.get(bot_id)["template_path"]), config_path)
+            self.assertEqual(payload["config"]["executor"]["grid"]["sigdir_pct"], 5)
+            self.assertEqual(payload["config"]["executor"]["grid"]["oppdir_pct"], 3)
+            self.assertNotIn("upper_pct", payload["config"]["executor"]["grid"])
+            self.assertNotIn("lower_pct", payload["config"]["executor"]["grid"])
             self.assertIn("chart_display", payload)
             self.assertEqual(payload["stats"]["botruns"], 2)
+            self.assertIn("net_profit_pct", payload["stats"])
+            self.assertIn("apr_pct", payload["stats"])
             self.assertEqual(payload["stats"]["wins"] + payload["stats"]["losses"] + payload["stats"]["flats"], 2)
             self.assertEqual(len(payload["botruns"]), 2)
+            self.assertIn("investment", payload["botruns"][0])
+            self.assertIn("duration_seconds", payload["botruns"][0])
+            self.assertIn("net_profit_pct", payload["botruns"][0])
+            self.assertIn("apr_pct", payload["botruns"][0])
             self.assertEqual([row["stats"]["botruns"] for row in payload["executors"]], [1, 1])
             self.assertEqual([panel["name"] for panel in payload["chart"]["panels"]], ["gridbot", "bot2"])
             self.assertEqual([panel["title"] for panel in payload["chart"]["panels"]], ["Executor 1", "Executor 2"])
+            self.assertEqual(payload["chart"]["default_timeframe"], "1h")
+            self.assertEqual([row["id"] for row in payload["chart"]["timeframes"]], ["15m", "1h", "4h", "1d"])
+            self.assertEqual(set(payload["chart"]["views"]), {"15m", "1h", "4h", "1d"})
             self.assertEqual(len(payload["chart"]["volumes"]), len(payload["chart"]["ohlcv"]))
+            for view in payload["chart"]["views"].values():
+                self.assertEqual(len(view["volumes"]), len(view["ohlcv"]))
+                self.assertEqual(len(view["bots"]["gridbot"]["balance"]), len(view["ohlcv"]))
+                self.assertEqual(len(view["bots"]["gridbot"]["equity"]), len(view["ohlcv"]))
+                self.assertEqual(len(view["bots"]["bot2"]["balance"]), len(view["ohlcv"]))
+                self.assertEqual(len(view["bots"]["bot2"]["equity"]), len(view["ohlcv"]))
+            self.assertEqual(len(payload["chart"]["bots"]["gridbot"]["balance"]), len(payload["chart"]["ohlcv"]))
             self.assertEqual(len(payload["chart"]["bots"]["gridbot"]["equity"]), len(payload["chart"]["ohlcv"]))
+            self.assertEqual(len(payload["chart"]["bots"]["bot2"]["balance"]), len(payload["chart"]["ohlcv"]))
             self.assertEqual(len(payload["chart"]["bots"]["bot2"]["equity"]), len(payload["chart"]["ohlcv"]))
             self.assertGreater(len(payload["chart"]["bots"]["bot2"]["chart_display"]), 0)
             self.assertIn("Long Signal", {item["name"] for item in payload["chart"]["bots"]["bot2"]["chart_display"]})
+            bot2_box_styles = {item["style_name"] for item in payload["chart"]["bots"]["bot2"]["chart_display"] if item["kind"] == "box"}
+            self.assertEqual(bot2_box_styles, {"profit"})
+            bot2_labels = {row["text"] for item in payload["chart"]["bots"]["bot2"]["chart_display"] if item["kind"] == "label" for row in item["data"]}
+            self.assertTrue(any(label.startswith("#1 Short ") and (" +" in label or " -" in label) and " (" in label and ") [" in label for label in bot2_labels))
+            bot2_label_classes = {row["pnl_class"] for item in payload["chart"]["bots"]["bot2"]["chart_display"] if item["kind"] == "label" for row in item["data"]}
+            self.assertEqual(bot2_label_classes, {"positive"})
+            bot2_label_rows = [row for item in payload["chart"]["bots"]["bot2"]["chart_display"] if item["kind"] == "label" for row in item["data"]]
+            self.assertTrue(all("net_profit_text" in row and "apr_text" in row for row in bot2_label_rows))
             self.assertGreater(len(payload["chart"]["bots"]["bot2"]["fills"]), 0)
             self.assertLess(payload["chart"]["price_axis"]["min"], payload["chart"]["price_axis"]["max"])
             self.assertGreater(len(payload["chart"]["bots"]["gridbot"]["chart_display"]), 0)
             self.assertIn("Long Signal", {item["name"] for item in payload["chart"]["bots"]["gridbot"]["chart_display"]})
+            gridbot_box_styles = {item["style_name"] for item in payload["chart"]["bots"]["gridbot"]["chart_display"] if item["kind"] == "box"}
+            self.assertEqual(gridbot_box_styles, {"loss"})
+            gridbot_labels = {row["text"] for item in payload["chart"]["bots"]["gridbot"]["chart_display"] if item["kind"] == "label" for row in item["data"]}
+            self.assertTrue(any(label.startswith("#1 Long ") and (" +" in label or " -" in label) and " (" in label and ") [" in label for label in gridbot_labels))
+            gridbot_label_classes = {row["pnl_class"] for item in payload["chart"]["bots"]["gridbot"]["chart_display"] if item["kind"] == "label" for row in item["data"]}
+            self.assertEqual(gridbot_label_classes, {"negative"})
             report = report_path.read_text(encoding="utf-8")
             self.assertIn("echarts.min.js", report)
             self.assertIn('font: 300 13px "Segoe UI", Arial, sans-serif', report)
@@ -154,10 +223,22 @@ class GridSimTests(unittest.TestCase):
             self.assertIn('<section class="summary-row">', report)
             self.assertIn('<div class="summary-title">Performance</div>', report)
             self.assertIn('<div class="summary-title">Drawdown</div>', report)
+            self.assertIn("Net Profit %", report)
+            self.assertIn("APR", report)
+            self.assertIn("APR %", report)
+            self.assertIn("(Net Profit%) [APR %]", report)
             self.assertIn("Expand All", report)
             self.assertIn("Collapse All", report)
             self.assertIn("Equity", report)
+            self.assertIn("Balance", report)
+            self.assertIn("balanceColor", report)
+            self.assertIn("equityColor", report)
+            self.assertIn('id="chart-tabs"', report)
+            self.assertIn("chartRoot.views", report)
+            self.assertNotIn("last < start", report)
             self.assertIn("Volume", report)
+            self.assertIn("Bull cross", report)
+            self.assertIn("xSymbol", report)
             self.assertIn("priceHeight = 375", report)
             self.assertIn("Executor Table", report)
             self.assertIn("Executor 1", report)
@@ -168,7 +249,11 @@ class GridSimTests(unittest.TestCase):
             self.assertIn('<th class="num" data-sort="1">Botruns</th>', report)
             self.assertIn('<th class="num" data-sort="1">Starting Price</th>', report)
             self.assertIn("Botruns", report)
+            self.assertIn('<th class="num" data-sort="1">Net Profit %</th>', report)
+            self.assertIn('<th class="num" data-sort="1">APR %</th>', report)
             self.assertIn("Configuration", report)
+            self.assertIn("Signal Direction %", report)
+            self.assertIn("Opposite Direction %", report)
             self.assertIn("Grid Levels", report)
             self.assertIn("Boundary Loss", report)
             self.assertIn("Positions", report)
@@ -195,12 +280,62 @@ class GridSimTests(unittest.TestCase):
                 self.assertGreater(con.execute("select count(*) from fills").fetchone()[0], 0)
                 self.assertGreater(con.execute("select count(*) from positions").fetchone()[0], 0)
 
+    def test_opp_executor_defaults_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "config.toml"
+            text = Path("workspace/research/gridsim/templates/smoke_long_grid.toml").read_text(encoding="utf-8")
+            path.write_text(text.replace("opp_executor = true\n", ""), encoding="utf-8")
+            config = load_bot_config(path)
+            output = ManualGridRunner(config).run()
+            payload = chart_payload(output)
+
+            self.assertFalse(config.opp_executor)
+            self.assertEqual([row.title for row in output.executors()], ["Executor 1"])
+            self.assertEqual([panel["title"] for panel in payload["panels"]], ["Executor 1"])
+            self.assertNotIn("bot2", payload["bots"])
+
+            manager = BotManager(root / "workspace/research/gridsim/gridsim.db", root / "workspace/research/gridsim")
+            bot_id = manager.create(str(path))
+            result = manager.run(bot_id, ["run", str(bot_id)])
+            run_payload = json.loads((Path(result["run_dir"]) / "bot_1.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(run_payload["executors"]), 1)
+            self.assertEqual([panel["title"] for panel in run_payload["chart"]["panels"]], ["Executor 1"])
+            with closing(manager.connect()) as con:
+                self.assertEqual(con.execute("select count(*) from ledgers").fetchone()[0], 1)
+
+    def test_report_handles_many_grid_levels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "levels_41.toml"
+            text = Path("workspace/research/gridsim/templates/smoke_long_grid.toml").read_text(encoding="utf-8")
+            path.write_text(text.replace("levels = 5", "levels = 41"), encoding="utf-8")
+            manager = BotManager(root / "workspace/research/gridsim/gridsim.db", root / "workspace/research/gridsim")
+            bot_id = manager.create(str(path))
+            result = manager.run(bot_id, ["run", str(bot_id)])
+            payload = json.loads((Path(result["run_dir"]) / "bot_1.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(payload["config"]["executor"]["grid"]["levels"], 41)
+            self.assertEqual(manager.get(bot_id)["status"], "complete")
+            self.assertTrue((Path(result["run_dir"]) / "bot_1.html").exists())
+
+    def test_opp_executor_must_be_boolean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            text = Path("workspace/research/gridsim/templates/smoke_long_grid.toml").read_text(encoding="utf-8")
+            path.write_text(text.replace("opp_executor = true", 'opp_executor = "true"'), encoding="utf-8")
+
+            with self.assertRaisesRegex(RuntimeError, "opp_executor must be true or false"):
+                load_bot_config(path)
+
     def test_chart_payload_uses_one_price_axis_for_panels(self) -> None:
         config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
         payload = chart_payload(ManualGridRunner(config).run())
         self.assertEqual(len(payload["panels"]), 2)
         self.assertEqual([panel["title"] for panel in payload["panels"]], ["Executor 1", "Executor 2"])
+        self.assertEqual(len(payload["bots"]["gridbot"]["balance"]), len(payload["ohlcv"]))
         self.assertEqual(len(payload["bots"]["gridbot"]["equity"]), len(payload["ohlcv"]))
+        self.assertEqual(len(payload["bots"]["bot2"]["balance"]), len(payload["ohlcv"]))
         self.assertEqual(len(payload["bots"]["bot2"]["equity"]), len(payload["ohlcv"]))
         self.assertGreater(len(payload["bots"]["bot2"]["fills"]), 0)
         self.assertLess(payload["price_axis"]["min"], 97)
@@ -216,6 +351,129 @@ class GridSimTests(unittest.TestCase):
         self.assertEqual(aggregate_rows(rows, 10)[0]["low"], 98)
         self.assertEqual(aggregate_rows(rows, 10)[0]["close"], 105)
         self.assertEqual(aggregate_rows(rows, 10)[0]["volume"], 5)
+
+    def test_bucket_index_uses_containing_candle(self) -> None:
+        hour = 3_600_000
+        buckets = [0, hour, 2 * hour]
+
+        self.assertEqual(bucket_index(buckets, 0), 0)
+        self.assertEqual(bucket_index(buckets, hour + 123), 1)
+        self.assertEqual(bucket_index(buckets, 3 * hour), 2)
+
+    def test_kline_files_can_require_complete_signal_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            jan = folder / "BTCUSDT-1h-2025-01.parquet"
+            feb = folder / "BTCUSDT-1h-2025-02.parquet"
+            jan.touch()
+
+            with self.assertRaisesRegex(FileNotFoundError, "2025-02"):
+                kline_files(folder, "BTCUSDT", "2025-01-01", "2025-03-01", "1h", require_complete=True)
+
+            feb.touch()
+            files = kline_files(folder, "BTCUSDT", "2025-01-01", "2025-03-01", "1h", require_complete=True)
+            self.assertEqual([path.name for path in files], [jan.name, feb.name])
+
+    def test_timeframe_lookup_supports_common_exchange_intervals(self) -> None:
+        self.assertEqual(timeframe_to_us("15m"), 900_000_000)
+        self.assertEqual(timeframe_to_us("1h"), 3_600_000_000)
+        self.assertEqual(timeframe_to_us("1d"), 86_400_000_000)
+        self.assertEqual(timeframe_to_us("1w"), 604_800_000_000)
+        with self.assertRaisesRegex(ValueError, "unsupported timeframe: 1M"):
+            timeframe_to_us("1M")
+
+    def test_emacross_signaler_interval_is_configured(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                """
+[general]
+name = "interval smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "15m"
+ema_regime = 200
+interval_regime = "4h"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+entry_price = 100
+investment = 1000
+sigdir_pct = 5
+oppdir_pct = 3
+levels = 5
+
+[[events]]
+kind = "quote"
+ts = 1
+bid = 100
+ask = 100
+""".strip(),
+                encoding="utf-8",
+            )
+
+            self.assertEqual(load_bot_config(path).signaler.interval_signal, "15m")
+
+    def test_emacross_signaler_rejects_old_parameter_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                """
+[general]
+name = "old signaler"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+
+[signaler]
+signal_kind = "emacross"
+fast = 9
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+entry_price = 100
+investment = 1000
+sigdir_pct = 5
+oppdir_pct = 3
+levels = 5
+
+[[events]]
+kind = "quote"
+ts = 1
+bid = 100
+ask = 100
+""".strip(),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "missing \\[signaler\\.emacross\\]"):
+                ManualGridRunner(load_bot_config(path)).run()
 
     def test_chart_validation_rejects_impossible_ohlc(self) -> None:
         rows = [{"time": "t1", "open": 100.0, "high": 101.0, "low": 0.00000001, "close": 100.5}]

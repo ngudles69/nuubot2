@@ -10,6 +10,13 @@
 - Keep grid-bot research changes inside `research/**`,
   `workspace/research/**`, and `wiki/research/gridsim/**` unless the user
   explicitly asks to edit elsewhere.
+- Charts and reports are display-only surfaces. Do not put business logic,
+  trading logic, signal/grid calculations, PnL/accounting calculations, win/loss
+  or profit/loss classification, label-color decisions, or derived runtime state
+  in HTML, JavaScript, chart renderers, or report renderers. Compute those in
+  the owning simulator, signaler, executor, ledger, or analytics code and pass
+  the report/chart only precomputed primitive data, labels, classes/style names,
+  and series values to render.
 - If shared code such as core or logging must change, keep that change in a
   small standalone commit for early migration to `main`, then merge `main` back
   into the research worktree.

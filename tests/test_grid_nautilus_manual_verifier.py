@@ -347,10 +347,10 @@ def signal_bars_from(instrument: Any, bar_type: BarType, ts: int, hour: int, sig
                 "volume": 1.0,
                 "signal": signal,
                 "signal_id": f"sig:{index}:{signal}" if signal else "",
-                "atr_4h": 1.0,
-                "ema_9": 0.0,
-                "ema_21": 0.0,
-                "ema_200_4h": 0.0,
+                "atr_regime": 1.0,
+                "ema_fast": 0.0,
+                "ema_slow": 0.0,
+                "ema_regime": 0.0,
             }
         )
         bars.append(

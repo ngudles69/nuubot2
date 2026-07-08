@@ -5,14 +5,45 @@ from typing import Any
 from nuubot.executors.grid.grid import GridPlan
 
 from ..chart_items import bucket_index, chart_time, marker_item
-from ..config import BotConfig, Event
+from ..config import BotConfig, Event, require_section, require_text
 
 
-def chart_display(config: BotConfig, plan: GridPlan, quote_ts: list[int], signals: list[Event] | None = None) -> list[dict[str, Any]]:
+KIND = "manual"
+
+
+def validate_params(raw: dict[str, Any]) -> None:
+    signaler = require_section(raw, "signaler")
+    if require_text(signaler, "signal_kind") != KIND:
+        raise RuntimeError("manual signaler received non-manual config")
+
+
+def load_data(config: BotConfig) -> tuple[Any, ...]:
+    return ()
+
+
+def calc_data(config: BotConfig, data: tuple[Any, ...]) -> tuple[dict[str, Any], ...]:
+    return ()
+
+
+def validate_calc(rows: tuple[dict[str, Any], ...]) -> None:
+    return None
+
+
+def signals(rows: tuple[dict[str, Any], ...]) -> tuple[Event, ...]:
+    return ()
+
+
+def chart_display(
+    config: BotConfig,
+    plan: GridPlan,
+    quote_ts: list[int],
+    signals: list[Event] | None = None,
+    rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     markers = []
     for event in signals if signals is not None else [row for row in config.events if row.kind == "signal"]:
         side = event.side if event.side in {"long", "short"} else plan.side
-        price = (event.bid + event.ask) / 2 if event.bid > 0 and event.ask > 0 else config.grid.entry_price
+        price = signal_marker_price(event, side, quote_ts, rows, config.grid.entry_price)
         markers.append(
             {
                 "name": f"{side} signal",
@@ -26,3 +57,13 @@ def chart_display(config: BotConfig, plan: GridPlan, quote_ts: list[int], signal
         marker_item("Long Signal", markers, "signal_long", "signal_long"),
         marker_item("Short Signal", markers, "signal_short", "signal_short"),
     ]
+
+
+def signal_marker_price(event: Event, side: str, quote_ts: list[int], rows: list[dict[str, Any]] | None, fallback: float) -> float:
+    index = bucket_index(quote_ts, event.ts)
+    if rows and 0 <= index < len(rows):
+        high = float(rows[index]["high"])
+        low = float(rows[index]["low"])
+        gap = max((high - low) * 0.72, high * 0.003)
+        return low - gap if side == "long" else high + gap
+    return (event.bid + event.ask) / 2 if event.bid > 0 and event.ask > 0 else fallback

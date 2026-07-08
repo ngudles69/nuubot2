@@ -1,11 +1,26 @@
 param(
     [string]$Root = "C:\workspace\data",
+    [string[]]$Periods = @("monthly"),
+    [string[]]$Symbols,
+    [string[]]$Timeframes,
     [switch]$Overwrite
 )
 
 $ErrorActionPreference = "Stop"
 
 $argsList = @("--root", $Root)
+if ($Periods -and $Periods.Count -gt 0) {
+    $argsList += "--periods"
+    $argsList += $Periods
+}
+if ($Symbols -and $Symbols.Count -gt 0) {
+    $argsList += "--symbols"
+    $argsList += $Symbols
+}
+if ($Timeframes -and $Timeframes.Count -gt 0) {
+    $argsList += "--timeframes"
+    $argsList += $Timeframes
+}
 if ($Overwrite) {
     $argsList += "--overwrite"
 }
@@ -25,8 +40,14 @@ def sql_string(value: str) -> str:
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--root", default=r"C:\workspace\data")
+parser.add_argument("--periods", nargs="*", default=["monthly"])
+parser.add_argument("--symbols", nargs="*")
+parser.add_argument("--timeframes", nargs="*")
 parser.add_argument("--overwrite", action="store_true")
 args = parser.parse_args()
+periods = set(args.periods or [])
+symbols = set(args.symbols or [])
+timeframes = set(args.timeframes or [])
 
 root = Path(args.root)
 raw = root / "binance" / "raw" / "spot"
@@ -46,6 +67,12 @@ for zip_path in sorted(raw.glob("*/klines/*/*/*.zip")):
     rel = zip_path.relative_to(raw)
     period, kind, symbol, tf, filename = rel.parts
     if kind != "klines":
+        continue
+    if periods and period not in periods:
+        continue
+    if symbols and symbol not in symbols:
+        continue
+    if timeframes and tf not in timeframes:
         continue
 
     out_dir = out_root / symbol / tf

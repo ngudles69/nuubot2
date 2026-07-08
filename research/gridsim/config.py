@@ -22,6 +22,12 @@ def env_path(name: str, default: Path) -> Path:
 TEMPLATE_DIR = env_path("GRIDSIM_TEMPLATE_DIR", WORKSPACE / "research" / "gridsim" / "templates")
 DB_PATH = env_path("GRIDSIM_DB_PATH", WORKSPACE / "research" / "gridsim" / "gridsim.db")
 RESULT_ROOT = env_path("GRIDSIM_RESULT_ROOT", WORKSPACE / "research" / "gridsim")
+SWEEP_CONFIG_ROOT = env_path("GRIDSIM_SWEEP_CONFIG_ROOT", WORKSPACE / "research" / "gridsim" / "sweeps")
+SWEEPRUN_ROOT = env_path("GRIDSIM_SWEEPRUN_ROOT", WORKSPACE / "research" / "gridsim" / "sweepruns")
+SWEEP_DB_PATH = env_path("GRIDSIM_SWEEP_DB_PATH", WORKSPACE / "research" / "gridsim" / "sweeps.db")
+
+SIGNALER_KINDS = {"manual", "emacross"}
+EXECUTOR_KINDS = {"grid"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,8 +47,8 @@ class GridConfig:
     side: str
     entry_price: float
     investment: float
-    upper_pct: float
-    lower_pct: float
+    sigdir_pct: float
+    oppdir_pct: float
     levels: int
     reserve_pct: float = 5.0
 
@@ -50,8 +56,11 @@ class GridConfig:
 @dataclass(frozen=True, slots=True)
 class SignalerConfig:
     signal_kind: str = "manual"
-    fast: int = 9
-    slow: int = 21
+    ema_fast: int = 9
+    ema_slow: int = 21
+    interval_signal: str = "1h"
+    ema_regime: int = 200
+    interval_regime: str = "4h"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +75,38 @@ class BotConfig:
     events: tuple[Event, ...]
     raw: dict[str, Any]
     data: Any | None = None
+    opp_executor: bool = False
+
+
+def validate_params(raw: dict[str, Any]) -> None:
+    general = require_section(raw, "general")
+    require_text(general, "symbol")
+    require_text(general, "start")
+    require_text(general, "end")
+    optional_bool(general, "opp_executor", False)
+
+    signaler = require_section(raw, "signaler")
+    signal_kind = require_text(signaler, "signal_kind")
+    if signal_kind not in SIGNALER_KINDS:
+        raise RuntimeError(f"unsupported signal_kind: {signal_kind}")
+
+    executor = require_section(raw, "executor")
+    executor_kind = require_text(executor, "executor_kind")
+    if executor_kind not in EXECUTOR_KINDS:
+        raise RuntimeError(f"unsupported executor_kind: {executor_kind}")
+
+    account = require_section(raw, "account")
+    require_number(account, "starting_equity")
+    require_number(account, "maker_fee_pct")
+    require_number(account, "taker_fee_pct")
+
+    if "data" in raw:
+        data = require_section(raw, "data")
+        require_text(data, "source")
+        require_text(data, "data_root")
+        require_text(data, "timeframe")
+    elif not raw.get("events"):
+        raise RuntimeError("missing [data] or [[events]]")
 
 
 def resolve_template(path: str | Path, template_dir: Path = TEMPLATE_DIR) -> Path:
@@ -82,32 +123,24 @@ def resolve_template(path: str | Path, template_dir: Path = TEMPLATE_DIR) -> Pat
 
 def load_bot_config(path: Path) -> BotConfig:
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    validate_params(raw)
     general = require_section(raw, "general")
-    signaler = parse_signaler(raw.get("signaler"))
+    signaler = parse_signaler(raw)
     account = require_section(raw, "account")
-    grid = require_section(raw, "grid")
+    grid = parse_grid(raw)
     events = raw.get("events")
     data = raw.get("data")
     symbol = require_text(general, "symbol")
-    grid_config = GridConfig(
-        side=require_text(grid, "side"),
-        entry_price=require_number(grid, "entry_price"),
-        investment=require_number(grid, "investment"),
-        upper_pct=require_number(grid, "upper_pct"),
-        lower_pct=require_number(grid, "lower_pct"),
-        levels=require_int(grid, "levels"),
-        reserve_pct=float(grid.get("reserve_pct", 5.0)),
-    )
     data_config = parse_data(data) if data is not None else None
     if isinstance(events, list) and events:
         loaded_events = tuple(parse_event(row, index) for index, row in enumerate(events))
     elif data_config is not None:
         from .data import load_events
 
-        loaded_events = load_events(symbol, require_text(general, "start"), require_text(general, "end"), grid_config.side, data_config, signaler.signal_kind == "manual")
+        loaded_events = load_events(symbol, require_text(general, "start"), require_text(general, "end"), grid.side, data_config, signaler.signal_kind == "manual")
     else:
         raise RuntimeError("at least one [[events]] row or a [data] section is required")
-    name = str(general.get("name") or f"{symbol.lower()} {require_text(grid, 'side')} grid")
+    name = str(general.get("name") or f"{symbol.lower()} {grid.side} grid")
     bot = BotConfig(
         name=name,
         symbol=symbol,
@@ -122,27 +155,41 @@ def load_bot_config(path: Path) -> BotConfig:
             slippage_pct=float(account.get("slippage_pct") or 0.0),
             leverage=float(account.get("leverage") or 1.0),
         ),
-        grid=grid_config,
+        grid=grid,
         events=loaded_events,
         raw=raw,
         data=data_config,
+        opp_executor=optional_bool(general, "opp_executor", False),
     )
     return bot
 
 
-def parse_signaler(row: Any) -> SignalerConfig:
-    if row is None:
-        return SignalerConfig()
-    if not isinstance(row, dict):
-        raise RuntimeError("[signaler] must be a table")
-    kind = str(row.get("signal_kind") or "manual")
-    fast = int(row.get("fast") or 9)
-    slow = int(row.get("slow") or 21)
-    if kind not in {"manual", "emacross"}:
-        raise RuntimeError(f"unsupported signaler: {kind}")
-    if fast <= 0 or slow <= 0 or fast >= slow:
-        raise RuntimeError("emacross requires 0 < fast < slow")
-    return SignalerConfig(kind, fast, slow)
+def parse_signaler(raw: dict[str, Any]) -> SignalerConfig:
+    signaler = require_section(raw, "signaler")
+    kind = require_text(signaler, "signal_kind")
+    row = optional_child_section(signaler, kind)
+    ema_fast = int(row.get("ema_fast") or 9)
+    ema_slow = int(row.get("ema_slow") or 21)
+    interval_signal = str(row.get("interval_signal") or "1h")
+    ema_regime = int(row.get("ema_regime") or 200)
+    interval_regime = str(row.get("interval_regime") or "4h")
+    return SignalerConfig(kind, ema_fast, ema_slow, interval_signal, ema_regime, interval_regime)
+
+
+def parse_grid(raw: dict[str, Any]) -> GridConfig:
+    executor = require_section(raw, "executor")
+    if require_text(executor, "executor_kind") != "grid":
+        raise RuntimeError(f"unsupported executor_kind: {require_text(executor, 'executor_kind')}")
+    grid = child_section(executor, "executor", "grid")
+    return GridConfig(
+        side=require_text(grid, "side"),
+        entry_price=require_number(grid, "entry_price"),
+        investment=require_number(grid, "investment"),
+        sigdir_pct=require_number(grid, "sigdir_pct"),
+        oppdir_pct=require_number(grid, "oppdir_pct"),
+        levels=require_int(grid, "levels"),
+        reserve_pct=float(grid.get("reserve_pct", 5.0)),
+    )
 
 
 def parse_event(row: Any, index: int) -> Event:
@@ -185,6 +232,22 @@ def require_section(data: dict[str, Any], name: str) -> dict[str, Any]:
     return value
 
 
+def child_section(data: dict[str, Any], parent: str, name: str) -> dict[str, Any]:
+    value = data.get(name)
+    if not isinstance(value, dict):
+        raise RuntimeError(f"missing [{parent}.{name}]")
+    return value
+
+
+def optional_child_section(data: dict[str, Any], name: str) -> dict[str, Any]:
+    value = data.get(name)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise RuntimeError(f"[{name}] must be a table")
+    return value
+
+
 def require_text(data: dict[str, Any], key: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -203,4 +266,11 @@ def require_int(data: dict[str, Any], key: str) -> int:
     value = data.get(key)
     if isinstance(value, bool) or not isinstance(value, int):
         raise RuntimeError(f"missing {key}")
+    return value
+
+
+def optional_bool(data: dict[str, Any], key: str, default: bool) -> bool:
+    value = data.get(key, default)
+    if not isinstance(value, bool):
+        raise RuntimeError(f"{key} must be true or false")
     return value

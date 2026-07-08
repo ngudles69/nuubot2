@@ -52,6 +52,55 @@ chart box / grid edits
 
 First simulator can use these names without building a deep framework.
 
+## Config Shape
+
+GridSim uses one active signaler and one active executor per config. The file
+may keep unused sibling sections for quick testing, but only the section named
+by `signal_kind` or `executor_kind` is loaded by the owning component.
+
+```toml
+[general]
+name = "btc q1 2025 grid"
+symbol = "BTCUSDT"
+start = "2025-01-01"
+end = "2025-12-31"
+opp_executor = true
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+entry_price = 93615.61
+investment = 2000
+sigdir_pct = 5
+oppdir_pct = 10
+levels = 11
+reserve_pct = 5
+
+[executor.trade]
+risk_pct = 2
+```
+
+Top-level validation checks the file-level routing shape: `general.symbol`,
+`general.start`, `general.end`, optional boolean `general.opp_executor`,
+`signaler.signal_kind`, `executor.executor_kind`, `account`, and either `data`
+or `events`. Missing `opp_executor` defaults to `false`, so one executor runs
+unless the config explicitly enables the opposite-side proof executor. The
+active signaler/executor module then validates the params it owns through its
+own `validate_params()` function. Old flat `[grid]` and flat EMA-cross params
+under `[signaler]` are not active read paths.
+
 ## Current Package Shape
 
 Start with the fewest files that can run and be audited:
@@ -70,6 +119,9 @@ research/gridsim/
   report.py      # bot_<id>.json, tables, chart payload
   chart.py       # chart baseline payload and chart_display assembly
   chart_items.py # primitive display item helpers shared by components
+  sweep.py       # expand one editable sweep config and run its sweepruns
+  sweeprun.py    # run one generated config from a clean result folder
+  sweeps.py      # small sweep CLI wrapper
   signalers/
     manual.py    # signal marker display
     emacross.py  # closed-bar EMA-cross signal generation
@@ -173,11 +225,18 @@ level[i] = lower * ratio ** (i / (levels - 1))
 GHBot-style bounds:
 
 ```text
-upper = anchor * (1 + upper_bound_pct / 100)
-lower = anchor * (1 - lower_bound_pct / 100)
+long upper = anchor * (1 + sigdir_pct / 100)
+long lower = anchor * (1 - oppdir_pct / 100)
+short upper = anchor * (1 + oppdir_pct / 100)
+short lower = anchor * (1 - sigdir_pct / 100)
 active_levels = levels - 2
 capital_per_level = effective_investment / active_levels
 ```
+
+GridSim config uses `sigdir_pct` and `oppdir_pct`, not absolute
+upper/lower percentage names. The simulator converts those values into
+absolute upper/lower bounds only when building the executor plan for the actual
+entry side.
 
 Cost model:
 
@@ -290,9 +349,11 @@ Later slice. Owns coordinating multiple executors in one run:
 The combo executor should not hide child leg results. Every leg needs separate PnL, exposure, fees, and liquidation state.
 
 Current GridSim proof keeps the config simple: the template defines Executor 1.
-The simulator creates Executor 2 as the opposite-side grid on the same trigger
-and stops both on the same boundary/run-end event. This exists to prove long
-and short execution paths before broader research parameter tuning.
+When `general.opp_executor = true`, the simulator creates Executor 2 as the
+opposite-side grid on the same trigger and stops both on the same
+boundary/run-end event. The opposite executor has no separate config. This
+exists to prove long and short execution paths before broader research
+parameter tuning.
 For signal-driven runs, `grid.entry_price` is not the botrun anchor. Each
 executor recalculates its grid upper/lower bounds and levels from the actual
 entry quote after the signal: long uses ask, short uses bid.
@@ -307,16 +368,22 @@ First signaler can be manual:
 
 Current EMA-cross signaler:
 
-- aggregates execution quotes into 1h closed bars;
-- calculates EMA fast/slow on closed bars only;
+- uses the standard `nuubot.signalers.emacross.emacross` implementation;
+- loads `interval_signal` and `interval_regime` kline candles from
+  `C:\workspace\data\parquet\<SYMBOL>\` for real data runs;
+- stores the standard signaler rows, including EMA values, cross, regime
+  signal, `signal_id`, and `event_ts_us`; EMA row keys use config names such
+  as `ema_fast`, `ema_slow`, and `ema_regime`;
+- owns the EMA fast/slow chart display lines and bull/bear crossover X
+  markers from those standard rows;
 - treats the crossed closed bar as `crossover_bar`;
 - emits the signal at the next bar open, stored as `signal_bar_ts`;
 - requires executor entry on a quote timestamp strictly greater than
   `signal_ts`;
 - anchors the executor grid from the actual entry quote after that signal, not
   from the template `grid.entry_price`;
-- consumes each `signal_id` once to start the paired Executor 1 and Executor 2
-  lifecycle.
+- consumes each `signal_id` once to start Executor 1, plus Executor 2 when
+  `general.opp_executor = true`.
 
 Later signalers:
 
@@ -426,11 +493,11 @@ bot_<id>.json
       chart_display[] # line/marker/box primitives owned by components
 ```
 
-The first ECharts proof renders two price subcharts over the same candle stream:
+The first ECharts proof renders one or two price subcharts over the same candle stream:
 
 - top panel: current grid bot candles plus grid box, levels, signals, entries, and exits;
-- lower panel: Executor 2, currently an opposite-side grid that starts and
-  stops on the same timestamps as Executor 1;
+- lower panel: Executor 2 only when `general.opp_executor = true`; it is an
+  opposite-side grid that starts and stops on the same timestamps as Executor 1;
 - both panels share x-axis, y-axis min/max, crosshair, and dataZoom.
 - large execution datasets are chart-aggregated to hourly candles for report size, while replay can still run on finer quote events.
 - quote-only replay data does not contain traded volume. Reports use matching
@@ -440,11 +507,19 @@ The first ECharts proof renders two price subcharts over the same candle stream:
 Minimum chart display items:
 
 - grid bounds box;
+- botrun label at the top of each grid bounds box, formatted like
+  `#15 Long +34 (5.00%) [3.45%]` with executor-local botrun number, side,
+  rounded net PnL, net profit percentage, and simple APR percentage. The
+  executor computes the botrun return text and PnL style before emitting chart
+  primitives, with PnL `>= 0` rendered green and PnL `< 0` rendered red;
+- grid bounds boxes and level lines use the same executor-computed botrun PnL
+  style instead of long/short side color;
 - grid level lines;
 - entry markers;
 - exit markers;
 - liquidation markers;
-- equity curve;
+- MT5-style account curves: precomputed balance and equity series, rendered as
+  blue Balance and green Equity lines;
 - anchor line;
 - leg labels for long, short, hedge, and combo runs.
 
@@ -473,6 +548,27 @@ workspace/research/gridsim/bot_<id>/
   playwright/
 ```
 
+Sweep configs and sweepruns use a separate layout:
+
+```text
+workspace/research/gridsim/
+  sweeps/
+    s1.config.toml
+    s2.config.toml
+  sweeps.db
+  sweepruns/
+    sr_1_3/
+      sr_1_3.config.toml
+      sr_1_3.db
+      sr_1_3.html
+      sr_1_3.json
+```
+
+`s<id>.config.toml` is user-editable and durable. Running a sweep deletes and
+rebuilds its generated `sr_<sweep>_<run>/` folders and DB rows. A sweeprun run
+always starts from its saved generated config and first deletes derived artifacts
+in that sweeprun folder; there is no partial resume path for backtests.
+
 `bot_<id>.json` must include:
 
 - run ID;
@@ -499,8 +595,24 @@ Current larger-window proof:
 ./gridsim.sh run 8
 ```
 
-This writes `workspace/research/gridsim/bot_8/` with 1m quote replay and hourly report candles.
-The current `bot_8/config.toml` uses the 9/21 EMA-cross signaler.
+This writes `workspace/research/gridsim/bot_8/` with 1m quote replay and
+precomputed 15m, 1h, 4h, and 1d report candles. The current
+`bot_8/config.toml` uses the nested `[signaler.emacross]` and
+`[executor.grid]` shape with `ema_fast = 9`, `ema_slow = 21`,
+`interval_signal = "1h"`, `ema_regime = 200`, `interval_regime = "4h"`,
+`sigdir_pct = 5`, and `oppdir_pct = 10`.
+
+Report performance metrics include net profit percentage and simple APR. For
+botruns, net profit percentage is `net_profit / botrun_investment`. For
+executor/overall summaries, net profit percentage is `net_profit /
+starting_equity`. APR is the simple annualized rate:
+
+```text
+net_profit_pct * 365d / elapsed_duration
+```
+
+These metrics are calculated before report rendering. The HTML and chart code
+only display precomputed primitive values and text.
 
 ## CLI Shape
 
@@ -516,6 +628,19 @@ Initial commands:
 ```
 
 Plain template names resolve under `workspace/research/gridsim/templates/` when using the repo-root `./gridsim.sh`.
+
+Sweep commands:
+
+```powershell
+./gridsim.sh sweep run 1 --workers 8
+./gridsim.sh sweep purge 1
+./gridsim.sh sweep list
+./gridsim.sh sweeprun run 1 3
+```
+
+`sweep run` means generate all sweepruns for that sweep and run every generated
+sweeprun. `--workers` controls process-pool fanout. `sweeprun run` is the
+single-run debug path over one generated config.
 
 ## Development Gates
 

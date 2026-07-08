@@ -9,13 +9,20 @@ from statistics import mean, pstdev
 
 from .chart import chart_display, chart_payload
 from .chart_items import chart_time
+from .metrics import duration_seconds, net_profit_pct, rounded, simple_apr_pct
 from .runner import GridRuntime, RunOutput
 
 
-def write_result(run_dir: Path, template_path: Path, output: RunOutput, command: list[str], timing_seconds: float) -> dict[str, object]:
+def write_result(
+    run_dir: Path,
+    template_path: Path,
+    output: RunOutput,
+    command: list[str],
+    timing_seconds: float,
+    config_file: str = "config.toml",
+) -> dict[str, object]:
     run_dir.mkdir(parents=True, exist_ok=True)
     run_id = run_dir.name
-    config_file = "config.toml"
     json_file = f"{run_id}.json"
     report_file = f"{run_id}.html"
     db_file = f"{run_id}.db"
@@ -40,6 +47,7 @@ def write_result(run_dir: Path, template_path: Path, output: RunOutput, command:
         "chart_display": chart_display(output),
         "chart": chart_payload(output),
         "signals": [signal_row(event) for event in output.signals],
+        "signaler_rows": list(output.signaler_rows),
         "events": executor_event_rows(output),
     }
     (run_dir / json_file).write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -72,7 +80,7 @@ def executor_payload(output: RunOutput) -> list[dict[str, object]]:
             "name": executor.name,
             "title": executor.title,
             "stats": executor_stats(output, executor),
-            "botruns": lifecycle_botruns(executor),
+            "botruns": lifecycle_botruns(executor, output.config.grid.investment),
         }
         for executor in output.executors()
     ]
@@ -87,7 +95,7 @@ def executor_event_rows(output: RunOutput) -> list[dict[str, object]]:
 
 def executor_stats(output: RunOutput, executor: GridRuntime) -> dict[str, object]:
     positions, orders, fills = executor_rows(executor)
-    return stats_from_rows(executor.title, positions, orders, fills, lifecycle_botruns(executor), output.config.account.starting_equity)
+    return stats_from_rows(executor.title, positions, orders, fills, lifecycle_botruns(executor, output.config.grid.investment), output.config.account.starting_equity)
 
 
 def output_rows(output: RunOutput) -> tuple[list[object], list[object], list[object]]:
@@ -108,10 +116,10 @@ def executor_rows(executor: GridRuntime) -> tuple[list[object], list[object], li
 
 
 def botrun_rows(output: RunOutput) -> list[dict[str, object]]:
-    return [row for executor in output.executors() for row in lifecycle_botruns(executor)]
+    return [row for executor in output.executors() for row in lifecycle_botruns(executor, output.config.grid.investment)]
 
 
-def lifecycle_botruns(executor: GridRuntime) -> list[dict[str, object]]:
+def lifecycle_botruns(executor: GridRuntime, investment: float = 0.0) -> list[dict[str, object]]:
     positions, orders, fills = executor_rows(executor)
     starts = [row for row in sorted(executor.events, key=lambda row: int(row.get("ts") or 0)) if row.get("kind") == "executor_start"]
     stops = [row for row in sorted(executor.events, key=lambda row: int(row.get("ts") or 0)) if row.get("kind") == "executor_stop"]
@@ -132,6 +140,8 @@ def lifecycle_botruns(executor: GridRuntime) -> list[dict[str, object]]:
         run_orders = [order for order in orders if order.position_id in position_ids or order.order_id in fill_order_ids]
         pnl = sum(position.realized_pnl for position in run_positions if position.status == "closed")
         fees = sum(fill.fee for fill in run_fills)
+        seconds = duration_seconds(start_ts, stop_ts)
+        pct = net_profit_pct(pnl, investment)
         rows.append(
             {
                 "executor": executor.title,
@@ -141,7 +151,11 @@ def lifecycle_botruns(executor: GridRuntime) -> list[dict[str, object]]:
                 "reason": str((stop or {}).get("reason") or ""),
                 "ts_start": start_ts,
                 "ts_stop": stop_ts,
+                "duration_seconds": round(seconds, 3),
+                "investment": round(investment, 8),
                 "pnl": round(pnl, 8),
+                "net_profit_pct": rounded(pct),
+                "apr_pct": rounded(simple_apr_pct(pct, seconds)),
                 "fees": round(fees, 8),
                 "positions": len(run_positions),
                 "orders": len(run_orders),
@@ -158,6 +172,8 @@ def stats_from_rows(bot: str, positions: list[object], orders: list[object], fil
     losses = [value for value in pnls if value < 0]
     flats = [value for value in pnls if value == 0]
     net = sum(pnls)
+    net_pct = net_profit_pct(net, starting_equity)
+    seconds = botruns_duration_seconds(botruns)
     fees = sum(fill.fee for fill in fills)
     return {
         "bot": bot,
@@ -171,6 +187,8 @@ def stats_from_rows(bot: str, positions: list[object], orders: list[object], fil
         "losses": len(losses),
         "flats": len(flats),
         "net_pnl": round(net, 8),
+        "net_profit_pct": rounded(net_pct),
+        "apr_pct": rounded(simple_apr_pct(net_pct, seconds)),
         "gross_profit": round(sum(wins), 8),
         "gross_loss": round(sum(losses), 8),
         "expected_value": round(mean(pnls), 8) if pnls else None,
@@ -179,6 +197,14 @@ def stats_from_rows(bot: str, positions: list[object], orders: list[object], fil
         "fees": round(fees, 8),
         "ending_equity": round(starting_equity + net, 8),
     }
+
+
+def botruns_duration_seconds(botruns: list[dict[str, object]]) -> float:
+    if not botruns:
+        return 0.0
+    starts = [int(row["ts_start"]) for row in botruns]
+    stops = [int(row["ts_stop"]) for row in botruns]
+    return duration_seconds(min(starts), max(stops))
 
 
 def report_id(run_id: str) -> str:
@@ -259,6 +285,8 @@ def metric_value(value: object, kind: str = "text") -> str:
         return f'<span class="{sign_class(value)}">{escape(fmt(float(value), 2))}</span>'
     if kind == "pct":
         return f"<span>{escape(fmt_pct(value))}</span>"
+    if kind == "profit_pct":
+        return f'<span class="{sign_class(value)}">{escape(fmt_pct(value))}</span>'
     if kind == "good_pct":
         return f'<span class="positive">{escape(fmt_pct(value))}</span>'
     if kind == "bad_pct":
@@ -307,6 +335,10 @@ def num_cell(value: object, digits: int = 2) -> str:
 
 def pnl_cell(value: object) -> str:
     return raw_cell(metric_value(value, "pnl"), cls="num")
+
+
+def pct_cell(value: object) -> str:
+    return raw_cell(metric_value(value, "profit_pct"), cls="num")
 
 
 def header_cell(header: str | tuple[str, str]) -> str:
@@ -437,8 +469,8 @@ def summary_cards_for(output: RunOutput, stats: dict[str, object], botruns: list
     cards = [
         metric_card("Info", [("Bot", stats["bot"], "text"), ("Symbol", output.config.symbol, "text"), ("Window", f"{output.config.start} -> {output.config.end}", "text"), ("Duration", duration_label(output), "text"), ("Candles", candles, "int")]),
         metric_card("Statistics", [("Botruns", int(stats["botruns"]), "int"), ("Positions", len(positions), "int"), ("Orders", len(orders), "int"), ("Fills", len(fills), "int"), ("Cancellations", len(canceled), "int")]),
-        metric_card("Performance", [("Net Profit", net, "pnl"), ("Gross Profit", gross_profit, "pnl"), ("Gross Loss", gross_loss, "pnl"), ("Expected Value", stats["expected_value"], "pnl"), ("Profit Factor", stats["profit_factor"], "num"), ("Sharpe Ratio", simple_sharpe(pnls), "num"), ("Recovery Factor", ratio(net, float(drawdown["max"] or 0)), "num")]),
-        metric_card("Win/Loss", [("Win %", pct(len(wins), len(botruns)), "good_pct"), ("Loss %", pct(len(losses), len(botruns)), "bad_pct"), ("Wins", len(wins), "int"), ("Losses", len(losses), "int"), ("Flats", len(flats), "int"), ("Payoff Ratio", stats["payoff_ratio"], "num")]),
+        metric_card("Performance", [("Net Profit", net, "pnl"), ("Net Profit %", stats["net_profit_pct"], "profit_pct"), ("APR", stats["apr_pct"], "profit_pct"), ("Gross Profit", gross_profit, "pnl"), ("Gross Loss", gross_loss, "pnl"), ("Expected Value", stats["expected_value"], "pnl"), ("Profit Factor", stats["profit_factor"], "num"), ("Sharpe Ratio", simple_sharpe(pnls), "num"), ("Recovery Factor", ratio(net, float(drawdown["max"] or 0)), "num")]),
+        metric_card("Win/Loss", [("Win %", pct(len(wins), len(botruns)), "good_pct"), ("Loss %", pct(len(losses), len(botruns)), "bad_pct"), ("Wins", len(wins), "int"), ("Losses", len(losses), "int"), ("Flats", len(flats), "int"), ("APR", stats["apr_pct"], "profit_pct"), ("Payoff Ratio", stats["payoff_ratio"], "num")]),
         metric_card("Wins", [("Wins", len(wins), "int"), ("Net Profit", gross_profit, "pnl"), ("Average Win Size", mean(wins) if wins else None, "pnl"), ("Largest Win Size", max(wins) if wins else None, "pnl"), ("Smallest Win Size", min(wins) if wins else None, "pnl"), ("Longest Win Streak", streak(pnls, True), "int")]),
         metric_card("Losses", [("Losses", len(losses), "int"), ("Net Loss", gross_loss, "pnl"), ("Average Loss Size", mean(losses) if losses else None, "pnl"), ("Largest Loss Size", min(losses) if losses else None, "pnl"), ("Smallest Loss Size", max(losses) if losses else None, "pnl"), ("Longest Loss Streak", streak(pnls, False), "int")]),
         metric_card("Long", side_summary(botruns, "long")),
@@ -465,6 +497,8 @@ def config_table(output: RunOutput, toggle_target: str = "", plan: object | None
         ("Upper Bound", fmt(plan.upper)),
         ("Levels", len(plan.levels)),
         ("Investment", fmt(output.config.grid.investment)),
+        ("Signal Direction %", fmt(output.config.grid.sigdir_pct)),
+        ("Opposite Direction %", fmt(output.config.grid.oppdir_pct)),
         ("Reserve %", fmt(output.config.grid.reserve_pct)),
         ("Per Level Notional", fmt(plan.per_level_notional)),
         ("Maker Fee %", fmt(account.maker_fee_pct)),
@@ -575,6 +609,8 @@ def botruns_table(executor: GridRuntime, toggle_target: str = "") -> str:
         + cell(chart_time(int(row["ts_stop"])), cls="text")
         + cell(row["reason"], cls="center")
         + pnl_cell(row["pnl"])
+        + pct_cell(row["net_profit_pct"])
+        + pct_cell(row["apr_pct"])
         + num_cell(row["fees"])
         + cell(row["positions"], cls="num")
         + cell(row["orders"], cls="num")
@@ -585,7 +621,7 @@ def botruns_table(executor: GridRuntime, toggle_target: str = "") -> str:
     return sortable_table(
         f"{toggle_target}-table" if toggle_target else "botruns-table",
         "Botruns",
-        [("Botrun", "text"), ("Side", "center"), ("Start", "text"), ("Stop", "text"), ("Reason", "center"), ("PnL", "num"), ("Fees", "num"), ("Positions", "num"), ("Orders", "num"), ("Fills", "num")],
+        [("Botrun", "text"), ("Side", "center"), ("Start", "text"), ("Stop", "text"), ("Reason", "center"), ("PnL", "num"), ("Net Profit %", "num"), ("APR %", "num"), ("Fees", "num"), ("Positions", "num"), ("Orders", "num"), ("Fills", "num")],
         body,
         toggle_target=toggle_target,
     )
@@ -730,11 +766,15 @@ def report_html(output: RunOutput, payload: dict[str, object]) -> str:
     .negative {{ color: #ef4444; }}
     .na {{ color: #8b96a8; }}
     .chart-toolbar {{ display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 8px 0; }}
+    .chart-tabs {{ display: inline-flex; gap: 4px; margin: 6px 0 2px; }}
+    .chart-tabs button {{ border: 1px solid #384252; background: #151a21; color: #d1d5db; border-radius: 5px; padding: 4px 10px; cursor: pointer; font-weight: 300; }}
+    .chart-tabs button.active {{ background: #26303d; color: #f8fafc; }}
     #chart-readout {{ min-height: 22px; color: #cbd5e1; font-size: 12px; }}
     .legend {{ display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; font-size: 12px; color: #cbd5e1; }}
     .legend span {{ display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }}
     .swatch {{ width: 18px; height: 0; border-top: 2px dashed var(--color); }}
     .dot {{ width: 9px; height: 9px; border-radius: 999px; border: 2px solid var(--color); }}
+    .xmark {{ color: var(--color); font-size: 12px; font-weight: 500; font-style: normal; line-height: 1; }}
     #chart {{ min-height: 1280px; }}
     .report-actions {{ display: flex; gap: 8px; margin: 16px 0 10px; }}
     .report-actions button, .toggle {{ border: 1px solid #384252; background: #151a21; color: #d1d5db; border-radius: 5px; padding: 4px 8px; cursor: pointer; font-weight: 300; }}
@@ -757,11 +797,19 @@ def report_html(output: RunOutput, payload: dict[str, object]) -> str:
   <h1>{escape(title)}</h1>
   {summary_section("Overall Summary", summary_cards(output, stats, payload))}
   {executor_summary_sections(output, payload)}
+  <div id="chart-tabs" class="chart-tabs"></div>
   <div class="chart-toolbar">
     <div id="chart-readout"></div>
     <div class="legend">
-      <span><i class="swatch" style="--color:#2dd4bf"></i> Grid</span>
-      <span><i class="swatch" style="--color:#60a5fa"></i> Equity</span>
+      <span><i class="swatch" style="--color:#22c55e"></i> Grid profit</span>
+      <span><i class="swatch" style="--color:#ef4444"></i> Grid loss</span>
+      <span><i class="swatch" style="--color:#f59e0b"></i> EMA fast</span>
+      <span><i class="swatch" style="--color:#06b6d4"></i> EMA slow</span>
+      <span><i class="xmark" style="--color:#22c55e">X</i> Bull cross</span>
+      <span><i class="xmark" style="--color:#ef4444">X</i> Bear cross</span>
+      <span><i class="swatch" style="--color:#0000ff"></i> Balance</span>
+      <span><i class="swatch" style="--color:#008000"></i> Equity</span>
+      <span>(Net Profit%) [APR %]</span>
       <span><i class="swatch" style="--color:#64748b"></i> Volume</span>
       <span><i class="dot" style="--color:#e5e7eb"></i> Entry</span>
       <span><i class="dot" style="--color:#22c55e"></i> Exit profit</span>
@@ -865,8 +913,39 @@ def chart_script(payload: dict[str, object]) -> str:
     chart_json = json.dumps({"config": payload["config"], "chart": payload["chart"]}, separators=(",", ":"))
     return f"""
 const payload = {chart_json};
-const c = payload.chart;
+const chartRoot = payload.chart;
+let activeTimeframe = chartRoot.default_timeframe || "1h";
+let c = chartData(activeTimeframe);
+let chartInstance = null;
 const chartReadout = document.getElementById("chart-readout");
+const chartTabs = document.getElementById("chart-tabs");
+
+function chartData(timeframe) {{
+  const view = chartRoot.views && chartRoot.views[timeframe] ? chartRoot.views[timeframe] : chartRoot;
+  return {{ ...view, settings: chartRoot.settings || view.settings || {{}} }};
+}}
+
+function setActiveTab() {{
+  chartTabs.querySelectorAll("button").forEach((button) => {{
+    button.classList.toggle("active", button.dataset.timeframe === activeTimeframe);
+  }});
+}}
+
+function chartSetupTabs() {{
+  const timeframes = chartRoot.timeframes || [{{ id: activeTimeframe, label: activeTimeframe }}];
+  chartTabs.innerHTML = timeframes.map((row) => (
+    `<button type="button" data-timeframe="${{row.id}}">${{row.label}}</button>`
+  )).join("");
+  chartTabs.querySelectorAll("button").forEach((button) => {{
+    button.addEventListener("click", () => {{
+      activeTimeframe = button.dataset.timeframe;
+      c = chartData(activeTimeframe);
+      setActiveTab();
+      chartCreate();
+    }});
+  }});
+  setActiveTab();
+}}
 
 function fmtPrice(value) {{
   return Number(value).toLocaleString(undefined, {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
@@ -940,8 +1019,23 @@ function overlayStyle(name, kind) {{
   }};
 }}
 
+function lineStyle(name) {{
+  const indicators = c.settings.indicators || {{}};
+  const indicatorStyles = {{
+    ema_fast: indicators.ema9Color || "#f59e0b",
+    ema_slow: indicators.ema21Color || "#06b6d4"
+  }};
+  if (indicatorStyles[name]) {{
+    return {{ color: indicatorStyles[name], width: 1.4, opacity: 1, dash: "solid" }};
+  }}
+  return overlayStyle(name || "default", "line");
+}}
+
 function markerStyle(item) {{
+  const xSymbol = "path://M-6,-4L-4,-6L0,-2L4,-6L6,-4L2,0L6,4L4,6L0,2L-4,6L-6,4L-2,0Z";
   const styles = {{
+    bull_cross: {{ color: c.settings.signals.longColor, symbol: xSymbol, size: 13, rotate: 0 }},
+    bear_cross: {{ color: c.settings.signals.shortColor, symbol: xSymbol, size: 13, rotate: 0 }},
     signal_long: {{ color: c.settings.signals.longColor, symbol: "triangle", size: 13, rotate: 0 }},
     signal_short: {{ color: c.settings.signals.shortColor, symbol: "triangle", size: 13, rotate: 180 }},
     executor_long: {{ color: c.settings.signals.longColor, symbol: "diamond", size: 12, rotate: 0 }},
@@ -970,31 +1064,33 @@ function addCandles(series, panel, index) {{
   }});
 }}
 
-function addEquityLine(series, panel, index) {{
-  const bot = c.bots[panel.bot] || {{}};
+function addAccountLine(series, panel, index, name, data, color, step, markStart = false) {{
   const start = Number(payload.config.account && payload.config.account.starting_equity || 0);
-  const equity = bot.equity || [];
-  const last = Number(equity[equity.length - 1]);
-  const color = Number.isFinite(last) && start && last < start ? c.settings.equity.belowColor : c.settings.equity.aboveColor;
   series.push({{
-    name: `${{panel.title}} Equity`,
+    name: `${{panel.title}} ${{name}}`,
     type: "line",
-    data: equity,
+    data,
     xAxisIndex: index,
     yAxisIndex: index,
     showSymbol: false,
-    step: c.settings.equity.step,
-    lineStyle: {{ color, width: 1.8 }},
+    step,
+    lineStyle: {{ color, width: name === "Balance" ? 1.5 : 1.8 }},
     itemStyle: {{ color }},
-    markLine: start ? {{
+    markLine: markStart && start ? {{
       silent: true,
       symbol: "none",
       label: {{ show: false }},
       lineStyle: {{ color: c.settings.equity.baselineColor, width: 1 }},
       data: [{{ yAxis: start }}]
     }} : undefined,
-    z: 4
+    z: name === "Equity" ? 5 : 4
   }});
+}}
+
+function addEquityLines(series, panel, index) {{
+  const bot = c.bots[panel.bot] || {{}};
+  addAccountLine(series, panel, index, "Balance", bot.balance || [], c.settings.equity.balanceColor, c.settings.equity.balanceStep, true);
+  addAccountLine(series, panel, index, "Equity", bot.equity || [], c.settings.equity.equityColor, false);
 }}
 
 function volumeData() {{
@@ -1050,13 +1146,54 @@ function addMarker(series, panelIndex, item) {{
   }});
 }}
 
+function addLabel(series, panelIndex, item) {{
+  series.push({{
+    name: item.name,
+    type: "scatter",
+    data: item.data.map((row) => ({{
+      ...row,
+      value: row.value,
+      label: {{
+        show: true,
+        formatter: (params) => {{
+          const data = params.data || {{}};
+          return data.prefix && data.pnl_text && data.pnl_class
+            ? `{{meta|${{data.prefix}} }}{{${{data.pnl_class}}|${{data.pnl_text}} ${{data.net_profit_text || ""}} ${{data.apr_text || ""}}}}`
+            : (data.text || "");
+        }},
+        position: "right",
+        offset: [2, -4],
+        align: "left",
+        verticalAlign: "bottom",
+        color: "#9ca3af",
+        fontSize: 12,
+        fontWeight: 500,
+        textBorderColor: "#101318",
+        textBorderWidth: 3,
+        rich: {{
+          meta: {{ color: "#9ca3af", fontSize: 12, fontWeight: 500, textBorderColor: "#101318", textBorderWidth: 3 }},
+          positive: {{ color: "#22c55e", fontSize: 12, fontWeight: 500, textBorderColor: "#101318", textBorderWidth: 3 }},
+          negative: {{ color: "#ef4444", fontSize: 12, fontWeight: 500, textBorderColor: "#101318", textBorderWidth: 3 }}
+        }}
+      }}
+    }})),
+    symbolSize: 0,
+    xAxisIndex: panelIndex,
+    yAxisIndex: panelIndex,
+    silent: true,
+    z: 13
+  }});
+}}
+
 function addItem(series, panelIndex, item) {{
   if (item.kind === "box") {{
     addDashedLine(series, panelIndex, item.name, item.points, overlayStyle(item.style_name || "default", "box"), true);
   }} else if (item.kind === "line") {{
-    addDashedLine(series, panelIndex, item.name, item.data, overlayStyle(item.style_name || "default", "line"));
+    addDashedLine(series, panelIndex, item.name, item.data, lineStyle(item.style_name || "default"));
   }} else if (item.kind === "marker") {{
     addMarker(series, panelIndex, item);
+  }} else if (item.kind === "label") {{
+    addLabel(series, panelIndex, item);
   }}
 }}
 
@@ -1071,6 +1208,7 @@ function axisBounds(values, padRatio = 0.04, minPad = 1) {{
 
 function chartCreate() {{
   const chartElement = document.getElementById("chart");
+  if (chartInstance) chartInstance.dispose();
   const panels = c.panels || [];
   const priceHeight = 375;
   const equityHeight = 110;
@@ -1082,6 +1220,7 @@ function chartCreate() {{
   const chartHeight = topPad + panels.length * (priceHeight + equityHeight + rowGap + groupGap) + volumeHeight + bottomPad;
   chartElement.style.height = `${{chartHeight}}px`;
   const chart = echarts.init(chartElement, undefined, {{ renderer: "canvas" }});
+  chartInstance = chart;
   const series = [];
   const grids = [];
   const xAxis = [];
@@ -1122,14 +1261,14 @@ function chartCreate() {{
     }});
     yAxis.push({{
       gridIndex: equityIndex,
-      ...axisBounds(bot.equity || [], 0.05, 5),
+      ...axisBounds([...(bot.balance || []), ...(bot.equity || [])], 0.05, 5),
       scale: true,
       position: "right",
       axisLabel: {{ color: "#9ca3af", formatter: fmtPrice }},
       splitLine: {{ show: false }}
     }});
     graphics.push({{ type: "text", left: 14, top: top + 6, style: {{ text: `${{panel.title}} equity`, fill: "#9ca3af", font: "12px Segoe UI" }} }});
-    addEquityLine(series, panel, equityIndex);
+    addEquityLines(series, panel, equityIndex);
     top += equityHeight + groupGap;
   }});
   const volumeIndex = grids.length;
@@ -1172,8 +1311,11 @@ function chartCreate() {{
     const info = event.axesInfo && event.axesInfo[0];
     if (info && info.value != null) chartUpdateReadout(chartIndex({{ dataIndex: info.value }}));
   }});
-  window.addEventListener("resize", () => chart.resize());
 }}
 
+chartSetupTabs();
 chartCreate();
+window.addEventListener("resize", () => {{
+  if (chartInstance) chartInstance.resize();
+}});
 """

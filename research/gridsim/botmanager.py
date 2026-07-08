@@ -13,6 +13,7 @@ from typing import Any
 from .config import DB_PATH, RESULT_ROOT, load_bot_config, resolve_template
 from .runner import ManualGridRunner
 from .report import write_result
+from .sweep import SweepManager
 
 
 CREATE_BOT_SQL = """
@@ -277,6 +278,19 @@ def main(argv: list[str] | None = None) -> None:
     get = sub.add_parser("get")
     get.add_argument("bot_id", type=int)
     sub.add_parser("list")
+    sweep = sub.add_parser("sweep")
+    sweep_sub = sweep.add_subparsers(dest="sweep_command", required=True)
+    sweep_run = sweep_sub.add_parser("run")
+    sweep_run.add_argument("sweep_id", type=int)
+    sweep_run.add_argument("--workers", type=int, default=1)
+    sweep_purge = sweep_sub.add_parser("purge")
+    sweep_purge.add_argument("sweep_id", type=int)
+    sweep_sub.add_parser("list")
+    sweeprun = sub.add_parser("sweeprun")
+    sweeprun_sub = sweeprun.add_subparsers(dest="sweeprun_command", required=True)
+    sweeprun_run = sweeprun_sub.add_parser("run")
+    sweeprun_run.add_argument("sweep_id", type=int)
+    sweeprun_run.add_argument("run_no", type=int)
     args = parser.parse_args(argv)
     manager = BotManager()
     if args.command == "create":
@@ -287,3 +301,15 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(manager.get(args.bot_id), indent=2, default=str))
     elif args.command == "list":
         print(json.dumps(manager.list(), indent=2, default=str))
+    elif args.command == "sweep":
+        sweeps = SweepManager()
+        if args.sweep_command == "run":
+            print(json.dumps(sweeps.run(args.sweep_id, args.workers), indent=2, default=str))
+        elif args.sweep_command == "purge":
+            print(json.dumps(sweeps.purge(args.sweep_id), indent=2, default=str))
+        elif args.sweep_command == "list":
+            print(json.dumps(sweeps.list(), indent=2, default=str))
+    elif args.command == "sweeprun":
+        sweeps = SweepManager()
+        if args.sweeprun_command == "run":
+            print(json.dumps(sweeps.run_sweeprun(args.sweep_id, args.run_no), indent=2, default=str))

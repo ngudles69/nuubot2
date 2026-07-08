@@ -3,6 +3,24 @@ name = "smoke long grid"
 symbol = "BTCUSDT"
 start = "smoke"
 end = "smoke"
+opp_executor = true
+
+[signaler]
+signal_kind = "manual"
+
+[signaler.manual]
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+entry_price = 100
+investment = 1000
+sigdir_pct = 5
+oppdir_pct = 3
+levels = 5
+reserve_pct = 5
 
 [account]
 name = "research"
@@ -11,15 +29,6 @@ leverage = 1
 maker_fee_pct = 0.05
 taker_fee_pct = 0.05
 slippage_pct = 0.03
-
-[grid]
-side = "long"
-entry_price = 100
-investment = 1000
-upper_pct = 5
-lower_pct = 3
-levels = 5
-reserve_pct = 5
 
 [[events]]
 kind = "signal"

@@ -1,9 +1,39 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..chart_items import box_points, bucket_index, chart_time, line_item, marker_item
-from ..runner import RunOutput
+from ..config import child_section, require_int, require_number, require_section, require_text
+from ..metrics import duration_seconds, net_profit_pct, simple_apr_pct
+
+if TYPE_CHECKING:
+    from ..runner import RunOutput
+
+
+KIND = "grid"
+
+
+def validate_params(raw: dict[str, Any]) -> None:
+    executor = require_section(raw, "executor")
+    if require_text(executor, "executor_kind") != KIND:
+        raise RuntimeError("grid executor received non-grid config")
+    grid = child_section(executor, "executor", KIND)
+    side = require_text(grid, "side")
+    if side not in {"long", "short"}:
+        raise RuntimeError("grid side must be long or short")
+    if require_number(grid, "entry_price") <= 0:
+        raise RuntimeError("grid entry_price must be > 0")
+    if require_number(grid, "investment") <= 0:
+        raise RuntimeError("grid investment must be > 0")
+    if require_number(grid, "sigdir_pct") <= 0:
+        raise RuntimeError("grid sigdir_pct must be > 0")
+    if require_number(grid, "oppdir_pct") <= 0:
+        raise RuntimeError("grid oppdir_pct must be > 0")
+    if require_int(grid, "levels") < 3:
+        raise RuntimeError("grid levels must be >= 3")
+    reserve_pct = float(grid.get("reserve_pct", 5.0))
+    if reserve_pct < 0 or reserve_pct >= 100:
+        raise RuntimeError("grid reserve_pct must be >= 0 and < 100")
 
 
 def chart_display(output: RunOutput, quote_ts: list[int]) -> list[dict[str, Any]]:
@@ -24,6 +54,7 @@ def overlay_items(overlays: dict[str, list[dict[str, Any]]]) -> list[dict[str, A
         for box in overlays["boxes"]
     ]
     items.extend(line_item("Grid Level", line["points"], style_name=line.get("style", "default")) for line in overlays["lines"])
+    items.append({"kind": "label", "name": "BotRun", "data": overlays["labels"]})
     return items
 
 
@@ -53,6 +84,7 @@ def grid_overlays(output: RunOutput, quote_ts: list[int]) -> dict[str, list[dict
     fallback_ts = max([*quote_ts, *(fill.ts for fill in output.ledger.fills)], default=0)
     boxes = []
     lines = []
+    labels = []
     for index, start in enumerate(starts):
         start_ts = int(start["ts"])
         next_start_ts = int(starts[index + 1]["ts"]) if index + 1 < len(starts) else None
@@ -71,10 +103,42 @@ def grid_overlays(output: RunOutput, quote_ts: list[int]) -> dict[str, list[dict
             continue
         start_index = bucket_index(quote_ts, start_ts)
         end_index = bucket_index(quote_ts, end_ts)
-        style = side if side in {"long", "short"} else "default"
-        boxes.append({"style": style, "points": box_points(start_index, end_index, min(levels), max(levels))})
+        pnl = botrun_pnl(output, start_ts, end_ts)
+        style = "profit" if pnl >= 0 else "loss"
+        upper = max(levels)
+        boxes.append({"style": style, "points": box_points(start_index, end_index, min(levels), upper)})
         lines.extend({"style": style, "points": [[start_index, level], [end_index, level]]} for level in levels)
-    return {"boxes": boxes, "lines": lines}
+        labels.append({"value": [start_index, upper], **botrun_label(index + 1, side, pnl, start_ts, end_ts, output.config.grid.investment), "style_name": style})
+    return {"boxes": boxes, "lines": lines, "labels": labels}
+
+
+def botrun_pnl(output: RunOutput, start_ts: int, stop_ts: int) -> float:
+    return sum(
+        position.realized_pnl
+        for position in output.ledger.positions.values()
+        if position.status == "closed" and start_ts <= int(position.opened_at or 0) <= stop_ts
+    )
+
+
+def botrun_label(number: int, side: str, pnl: float, start_ts: int, stop_ts: int, investment: float) -> dict[str, str]:
+    rounded = round(pnl)
+    pnl_class = "positive" if rounded >= 0 else "negative"
+    profit_pct = net_profit_pct(pnl, investment)
+    apr_pct = simple_apr_pct(profit_pct, duration_seconds(start_ts, stop_ts))
+    profit_text = pct_text(profit_pct)
+    apr_text = pct_text(apr_pct)
+    return {
+        "text": f"#{number} {side.title()} {rounded:+d} ({profit_text}) [{apr_text}]",
+        "prefix": f"#{number} {side.title()}",
+        "pnl_text": f"{rounded:+d}",
+        "net_profit_text": f"({profit_text})",
+        "apr_text": f"[{apr_text}]",
+        "pnl_class": pnl_class,
+    }
+
+
+def pct_text(value: float | None) -> str:
+    return "na" if value is None else f"{value:.2f}%"
 
 
 def order_markers(output: RunOutput, quote_ts: list[int]) -> list[dict[str, Any]]:

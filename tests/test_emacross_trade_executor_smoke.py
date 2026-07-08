@@ -30,7 +30,7 @@ def test_emacross_check_reads_previous_closed_bar() -> None:
         }
     )
 
-    rows = build_emacross_rows(hourly, four_hour, fast=1, slow=2, regime=1, atr_period=1)
+    rows = build_emacross_rows(hourly, four_hour, ema_fast=1, ema_slow=2, ema_regime=1, atr_period=1)
     signal = check(rows[2])
 
     assert rows[2]["signal"] == "long"
@@ -38,7 +38,7 @@ def test_emacross_check_reads_previous_closed_bar() -> None:
         "side": "long",
         "signal_id": rows[2]["signal_id"],
         "signal_ts_us": rows[2]["event_ts_us"],
-        "atr_4h": rows[2]["atr_4h"],
+        "atr_regime": rows[2]["atr_regime"],
     }
     assert check(rows[3]) is None
 
@@ -69,7 +69,7 @@ def test_emacross_cross_can_exist_without_regime_signal() -> None:
         }
     )
 
-    rows = build_emacross_rows(hourly, four_hour, fast=1, slow=2, regime=1, atr_period=1)
+    rows = build_emacross_rows(hourly, four_hour, ema_fast=1, ema_slow=2, ema_regime=1, atr_period=1)
 
     assert rows[2]["cross"] == "long"
     assert rows[2]["signal"] == ""
@@ -82,7 +82,7 @@ def test_trade_executor_uses_signal_from_previous_closed_bar_and_current_open() 
         "side": "long",
         "entry_signal_id": "emacross:1:long",
         "signal_ts_us": 1,
-        "atr_4h": 90.0,
+        "atr_regime": 90.0,
     }
 
     assert executor.entry_plan(None, entry_price=10_000.0, cash=10_000.0) is None

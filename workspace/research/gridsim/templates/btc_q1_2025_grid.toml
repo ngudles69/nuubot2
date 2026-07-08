@@ -3,17 +3,39 @@ name = "btc q1 2025 grid"
 symbol = "BTCUSDT"
 start = "2025-01-01"
 end = "2025-03-31"
+opp_executor = true
 
 [signaler]
 signal_kind = "emacross"
-fast = 9
-slow = 21
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
 
 [risk]
 risk_kind = "research"
 
 [executor]
 executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+# Signal-driven runs recalculate botrun bounds from the executable entry quote
+# after the signal. This is only a fallback/display anchor before first entry.
+entry_price = 93615.61
+investment = 2000
+sigdir_pct = 5
+oppdir_pct = 3
+levels = 11
+reserve_pct = 5
+
+[executor.trade]
+risk_pct = 2
+tp_atr = 1
+sl_atr = 0.3333333333333333
 
 [data]
 source = "nautilus_quotes"
@@ -27,14 +49,3 @@ leverage = 1
 maker_fee_pct = 0.05
 taker_fee_pct = 0.05
 slippage_pct = 0.03
-
-[grid]
-side = "long"
-# Signal-driven runs recalculate botrun bounds from the executable entry quote
-# after the signal. This is only a fallback/display anchor before first entry.
-entry_price = 93615.61
-investment = 2000
-upper_pct = 5
-lower_pct = 3
-levels = 11
-reserve_pct = 5

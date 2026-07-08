@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,7 +40,4 @@ def box_points(start_index: int, end_index: int, lower: float, upper: float) -> 
 def bucket_index(values: list[int], target: int) -> int:
     if not values:
         return 0
-    for index, value in enumerate(values):
-        if value >= target:
-            return index
-    return len(values) - 1
+    return max(0, min(bisect_right(values, target) - 1, len(values) - 1))

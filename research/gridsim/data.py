@@ -1,13 +1,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import struct
 
 import duckdb
+import polars as pl
 
 from .config import Event
+
+TIMEFRAME_US = {
+    "1s": 1_000_000,
+    "1m": 60_000_000,
+    "3m": 180_000_000,
+    "5m": 300_000_000,
+    "15m": 900_000_000,
+    "30m": 1_800_000_000,
+    "1h": 3_600_000_000,
+    "2h": 7_200_000_000,
+    "4h": 14_400_000_000,
+    "6h": 21_600_000_000,
+    "8h": 28_800_000_000,
+    "12h": 43_200_000_000,
+    "1d": 86_400_000_000,
+    "3d": 259_200_000_000,
+    "1w": 604_800_000_000,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +71,7 @@ def load_kline_volumes(symbol: str, start: str, end: str, data: DataConfig, buck
     if bucket_ms <= 0:
         return {}
     folder = data.data_root / "parquet" / symbol / "1s"
-    files = kline_files(folder, symbol, start, end)
+    files = kline_files(folder, symbol, start, end, "1s")
     if not files:
         return {}
     bucket_us = bucket_ms * 1000
@@ -69,21 +88,85 @@ def load_kline_volumes(symbol: str, start: str, end: str, data: DataConfig, buck
     return {int(ts): float(volume or 0.0) for ts, volume in rows}
 
 
-def kline_files(folder: Path, symbol: str, start: str, end: str) -> list[Path]:
+def load_kline_candles(symbol: str, start: str, end: str, data: DataConfig, timeframe: str) -> pl.DataFrame:
+    folder = data.data_root / "parquet" / symbol / timeframe
+    files = kline_files(folder, symbol, start, end, timeframe, require_complete=True)
+    if not files:
+        raise FileNotFoundError(f"no {timeframe} parquet files for {symbol} between {start} and {end}")
+    rows = (
+        pl.scan_parquet([str(path) for path in files])
+        .select("open_time_us", "close_time_us", "open", "high", "low", "close", "volume")
+        .filter((pl.col("open_time_us") >= parse_date_us(start)) & (pl.col("open_time_us") < parse_date_us(end)))
+        .with_columns((pl.col("close_time_us") + 1).alias("event_ts_us"))
+        .sort("open_time_us")
+        .select("open_time_us", "close_time_us", "event_ts_us", "open", "high", "low", "close", "volume")
+        .collect()
+    )
+    validate_kline_coverage(rows, symbol, start, end, timeframe)
+    return rows
+
+
+def kline_files(folder: Path, symbol: str, start: str, end: str, timeframe: str = "1s", require_complete: bool = False) -> list[Path]:
     try:
-        current = datetime.fromisoformat(start).replace(day=1, tzinfo=timezone.utc)
-        last = datetime.fromisoformat(end).replace(day=1, tzinfo=timezone.utc)
+        months = month_starts(start, end)
     except ValueError:
         return []
     files: list[Path] = []
-    while current <= last:
-        path = folder / f"{symbol}-1s-{current:%Y-%m}.parquet"
+    missing: list[Path] = []
+    for current in months:
+        path = folder / f"{symbol}-{timeframe}-{current:%Y-%m}.parquet"
         if path.exists():
             files.append(path)
+        else:
+            missing.append(path)
+    if require_complete and missing:
+        paths = ", ".join(str(path) for path in missing)
+        raise FileNotFoundError(f"missing {timeframe} parquet files for {symbol} between {start} and {end}: {paths}")
+    return files
+
+
+def month_starts(start: str, end: str) -> list[datetime]:
+    start_dt = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
+    end_dt = datetime.fromisoformat(end).replace(tzinfo=timezone.utc)
+    if end_dt <= start_dt:
+        return []
+    current = start_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    last_dt = end_dt - timedelta(microseconds=1)
+    last = last_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    months: list[datetime] = []
+    while current <= last:
+        months.append(current)
         year = current.year + (current.month // 12)
         month = current.month % 12 + 1
         current = current.replace(year=year, month=month)
-    return files
+    return months
+
+
+def validate_kline_coverage(rows: pl.DataFrame, symbol: str, start: str, end: str, timeframe: str) -> None:
+    if rows.is_empty():
+        raise RuntimeError(f"no {timeframe} kline rows for {symbol} between {start} and {end}")
+    end_us = parse_date_us(end)
+    start_us = parse_date_us(start)
+    if end_us <= start_us:
+        return
+    last_open_us = int(rows["open_time_us"].max())
+    expected_last_open_us = end_us - timeframe_to_us(timeframe)
+    if last_open_us < expected_last_open_us:
+        raise RuntimeError(
+            f"{timeframe} kline data for {symbol} ends at {format_us(last_open_us)} before config end {end}; "
+            f"expected last bar at or after {format_us(expected_last_open_us)}"
+        )
+
+
+def timeframe_to_us(timeframe: str) -> int:
+    value = TIMEFRAME_US.get(timeframe)
+    if value is not None:
+        return value
+    raise ValueError(f"unsupported timeframe: {timeframe}")
+
+
+def format_us(value: int) -> str:
+    return datetime.fromtimestamp(value / 1_000_000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def parse_date_us(value: str) -> int:

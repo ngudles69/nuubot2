@@ -5,9 +5,13 @@ quotes = "1s"
 
 [signaler]
 signal_kind = "emacross"
-fast = 9
-slow = 21
-regime = 200
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
 
 [risk]
 risk_kind = "conservative"

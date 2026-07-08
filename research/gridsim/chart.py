@@ -5,48 +5,84 @@ from typing import Any
 
 from nuubot.core.chart_settings import chart_settings as shared_chart_settings
 
+from .account_series import account_series
 from .chart_items import chart_time
-from .data import load_kline_volumes
+from .data import load_kline_candles, load_kline_volumes, timeframe_to_us
 from .executors.grid import chart_display as grid_chart_display
 from .runner import RunOutput
+from .signalers.emacross import chart_display as emacross_signaler_chart_display
 from .signalers.manual import chart_display as manual_signaler_chart_display
 
 
+CHART_TIMEFRAMES = ("15m", "1h", "4h", "1d")
+DEFAULT_CHART_TIMEFRAME = "1h"
+
+
 def chart_payload(output: RunOutput) -> dict[str, Any]:
-    rows = quote_rows(output)
+    views = {timeframe: chart_view_payload(output, timeframe) for timeframe in CHART_TIMEFRAMES}
+    default = views[DEFAULT_CHART_TIMEFRAME]
+    return {
+        **default,
+        "settings": chart_settings(),
+        "default_timeframe": DEFAULT_CHART_TIMEFRAME,
+        "timeframes": [{"id": key, "label": key, "candles": len(view["ohlcv"])} for key, view in views.items()],
+        "views": views,
+    }
+
+
+def chart_view_payload(output: RunOutput, timeframe: str) -> dict[str, Any]:
+    rows = chart_rows(output, timeframe)
     quote_ts = [row["ts"] for row in rows]
     executors = output.executors()
     bot_displays = {
-        executor.name: executor_display(output, executor, quote_ts)
+        executor.name: executor_display(output, executor, rows, quote_ts)
         for executor in executors
     }
     display = [item for items in bot_displays.values() for item in items]
+    bots = {}
+    for executor in executors:
+        account = account_series(rows, output.config.account.starting_equity, executor.ledger)
+        bots[executor.name] = {
+            "positions": [position.to_row() for position in executor.ledger.positions.values()],
+            "orders": [order.to_row() for order in executor.ledger.orders],
+            "fills": [fill.to_row() for fill in executor.ledger.fills],
+            "chart_display": bot_displays[executor.name],
+            "balance": account["balance"],
+            "equity": account["equity"],
+        }
     return {
-        "settings": chart_settings(),
+        "timeframe": timeframe,
+        "label": timeframe,
         "categories": [row["time"] for row in rows],
         "ohlcv": rows,
         "candles": [[row["open"], row["close"], row["low"], row["high"]] for row in rows],
         "volumes": [row["volume"] for row in rows],
         "price_axis": price_axis(rows, display),
         "panels": [{"name": executor.name, "title": executor.title, "bot": executor.name} for executor in executors],
-        "bots": {
-            executor.name: {
-                "positions": [position.to_row() for position in executor.ledger.positions.values()],
-                "orders": [order.to_row() for order in executor.ledger.orders],
-                "fills": [fill.to_row() for fill in executor.ledger.fills],
-                "chart_display": bot_displays[executor.name],
-                "equity": equity_series(rows, output.config.account.starting_equity, executor.ledger.fills),
-            }
-            for executor in executors
-        },
+        "bots": bots,
     }
 
 
-def executor_display(output: RunOutput, executor: Any, quote_ts: list[int]) -> list[dict[str, object]]:
+def executor_display(output: RunOutput, executor: Any, rows: list[dict[str, Any]], quote_ts: list[int]) -> list[dict[str, object]]:
     view = RunOutput(output.config, executor.plan, executor.ledger, executor.events, signals=output.signals)
     items: list[dict[str, object]] = []
-    items.extend(manual_signaler_chart_display(output.config, executor.plan, quote_ts, output.signals))
+    items.extend(signaler_display(output, executor, rows, quote_ts))
     items.extend(grid_chart_display(view, quote_ts))
+    return items
+
+
+def signaler_display(output: RunOutput, executor: Any, rows: list[dict[str, Any]], quote_ts: list[int]) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    if output.config.signaler.signal_kind == "emacross":
+        items.extend(
+            emacross_signaler_chart_display(
+                output.signaler_rows,
+                quote_ts,
+                output.config.signaler.ema_fast,
+                output.config.signaler.ema_slow,
+            )
+        )
+    items.extend(manual_signaler_chart_display(output.config, executor.plan, quote_ts, output.signals, rows))
     return items
 
 
@@ -64,7 +100,27 @@ def price_axis(rows: list[dict[str, Any]], display: list[dict[str, object]]) -> 
     return {"min": round(low - pad, 8), "max": round(high + pad, 8)}
 
 
-def quote_rows(output: RunOutput) -> list[dict[str, Any]]:
+def chart_rows(output: RunOutput, timeframe: str) -> list[dict[str, Any]]:
+    if output.config.data is not None:
+        frame = load_kline_candles(output.config.symbol, output.config.start, output.config.end, output.config.data, timeframe)
+        rows = [
+            {
+                "time": chart_time(int(row["open_time_us"])),
+                "ts": int(row["open_time_us"]) // 1000,
+                "open": round(float(row["open"]), 8),
+                "high": round(float(row["high"]), 8),
+                "low": round(float(row["low"]), 8),
+                "close": round(float(row["close"]), 8),
+                "volume": round(float(row["volume"]), 8),
+            }
+            for row in frame.to_dicts()
+        ]
+        validate_ohlc_rows(rows, [])
+        return rows
+    return quote_rows(output, timeframe_to_us(timeframe) // 1000)
+
+
+def quote_rows(output: RunOutput, bucket_ms: int | None = None) -> list[dict[str, Any]]:
     rows = []
     previous_mid: float | None = None
     quotes = sorted((event for event in output.config.events if event.kind == "quote"), key=lambda event: event.ts)
@@ -86,18 +142,19 @@ def quote_rows(output: RunOutput) -> list[dict[str, Any]]:
             }
         )
         previous_mid = mid
-    bucket_ms = 3_600_000 if len(rows) > 5_000 else 0
+    if bucket_ms is None:
+        bucket_ms = 3_600_000 if len(rows) > 5_000 else 0
     rows = aggregate_rows(rows, bucket_ms) if bucket_ms else rows
     validate_ohlc_rows(rows, quotes)
     return attach_real_volume(output, rows, bucket_ms)
 
 
 def validate_ohlc_rows(rows: list[dict[str, Any]], quotes: list[Any]) -> None:
-    if not rows or not quotes:
+    if not rows:
         return
     quote_prices = [float(value) for quote in quotes for value in (quote.bid, quote.ask)]
-    quote_min = min(quote_prices)
-    quote_max = max(quote_prices)
+    quote_min = min(quote_prices) if quote_prices else None
+    quote_max = max(quote_prices) if quote_prices else None
     for row in rows:
         values = {key: float(row[key]) for key in ("open", "high", "low", "close")}
         if any(not isfinite(value) or value <= 0 for value in values.values()):
@@ -108,7 +165,7 @@ def validate_ohlc_rows(rows: list[dict[str, Any]], quotes: list[Any]) -> None:
             or not values["low"] <= values["close"] <= values["high"]
         ):
             raise RuntimeError(f"inconsistent chart OHLC at {row['time']}: {values}")
-        if values["low"] < quote_min or values["high"] > quote_max:
+        if quote_min is not None and quote_max is not None and (values["low"] < quote_min or values["high"] > quote_max):
             raise RuntimeError(
                 f"chart OHLC outside source quote range at {row['time']}: "
                 f"{values}, quote_min={quote_min}, quote_max={quote_max}"
@@ -152,38 +209,22 @@ def aggregate_rows(rows: list[dict[str, Any]], bucket_ms: int) -> list[dict[str,
     return list(buckets.values())
 
 
-def equity_series(rows: list[dict[str, Any]], starting_equity: float, fills: list[Any]) -> list[float]:
-    ordered = sorted(fills, key=lambda fill: fill.ts)
-    states: dict[str, list[float]] = {}
-    equity = []
-    fill_index = 0
-    for row in rows:
-        while fill_index < len(ordered) and ordered[fill_index].ts <= int(row["ts"]):
-            fill = ordered[fill_index]
-            qty, cash = states.setdefault(fill.position_id, [0.0, 0.0])
-            if fill.side == "buy":
-                qty += fill.qty
-                cash -= fill.qty * fill.price + fill.fee
-            else:
-                qty -= fill.qty
-                cash += fill.qty * fill.price - fill.fee
-            states[fill.position_id] = [qty, cash]
-            fill_index += 1
-        pnl = sum(cash + qty * float(row["close"]) for qty, cash in states.values())
-        equity.append(round(starting_equity + pnl, 8))
-    return equity
-
-
 def chart_settings() -> dict[str, Any]:
     settings = shared_chart_settings()
     settings["signals"]["longColor"] = settings["signals"]["bullColor"]
     settings["signals"]["shortColor"] = settings["signals"]["bearColor"]
+    settings["overlays"]["profit"] = {**settings["overlays"]["long"], "color": "#22c55e"}
+    settings["overlays"]["loss"] = {**settings["overlays"]["short"], "color": "#ef4444"}
+    settings["equity"]["balanceColor"] = "#0000ff"
+    settings["equity"]["equityColor"] = "#008000"
+    settings["equity"]["balanceStep"] = "end"
     return settings
 
 
 def chart_display(output: RunOutput) -> list[dict[str, object]]:
-    quote_ts = [row["ts"] for row in quote_rows(output)]
+    rows = quote_rows(output)
+    quote_ts = [row["ts"] for row in rows]
     return [
-        *manual_signaler_chart_display(output.config, output.plan, quote_ts, output.signals),
+        *signaler_display(output, output, rows, quote_ts),
         *grid_chart_display(output, quote_ts),
     ]

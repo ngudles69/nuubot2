@@ -11,21 +11,21 @@ def build_emacross_rows(
     hourly: pl.DataFrame,
     four_hour: pl.DataFrame,
     *,
-    fast: int = 9,
-    slow: int = 21,
-    regime: int = 200,
+    ema_fast: int = 9,
+    ema_slow: int = 21,
+    ema_regime: int = 200,
     atr_period: int = 10,
 ) -> tuple[dict[str, Any], ...]:
     """Return inspectable closed-bar signal rows."""
     four = four_hour.with_columns(
-        pl.col("close").ewm_mean(span=regime, adjust=False).alias("ema_200_4h"),
-        true_range(four_hour).rolling_mean(atr_period).alias("atr_4h"),
-    ).select("event_ts_us", "ema_200_4h", "atr_4h")
+        pl.col("close").ewm_mean(span=ema_regime, adjust=False).alias("ema_regime"),
+        true_range(four_hour).rolling_mean(atr_period).alias("atr_regime"),
+    ).select("event_ts_us", "ema_regime", "atr_regime")
     rows = hourly.with_columns(
-        pl.col("close").ewm_mean(span=fast, adjust=False).alias("ema_9"),
-        pl.col("close").ewm_mean(span=slow, adjust=False).alias("ema_21"),
+        pl.col("close").ewm_mean(span=ema_fast, adjust=False).alias("ema_fast"),
+        pl.col("close").ewm_mean(span=ema_slow, adjust=False).alias("ema_slow"),
     )
-    rows = rows.with_columns((pl.col("ema_9") - pl.col("ema_21")).alias("ema_diff"))
+    rows = rows.with_columns((pl.col("ema_fast") - pl.col("ema_slow")).alias("ema_diff"))
     rows = rows.with_columns(pl.col("ema_diff").shift(1).alias("prev_ema_diff"))
     rows = rows.join_asof(four, on="event_ts_us", strategy="backward")
     rows = rows.with_columns(
@@ -37,9 +37,9 @@ def build_emacross_rows(
         .alias("cross"),
     )
     rows = rows.with_columns(
-        pl.when((pl.col("cross") == "long") & (pl.col("close") > pl.col("ema_200_4h")))
+        pl.when((pl.col("cross") == "long") & (pl.col("close") > pl.col("ema_regime")))
         .then(pl.lit("long"))
-        .when((pl.col("cross") == "short") & (pl.col("close") < pl.col("ema_200_4h")))
+        .when((pl.col("cross") == "short") & (pl.col("close") < pl.col("ema_regime")))
         .then(pl.lit("short"))
         .otherwise(pl.lit(""))
         .alias("signal"),
@@ -65,7 +65,7 @@ def check(previous_closed_bar: dict[str, Any]) -> dict[str, Any] | None:
         "side": side,
         "signal_id": previous_closed_bar.get("signal_id", ""),
         "signal_ts_us": previous_closed_bar.get("event_ts_us"),
-        "atr_4h": previous_closed_bar.get("atr_4h"),
+        "atr_regime": previous_closed_bar.get("atr_regime"),
     }
 
 

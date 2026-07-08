@@ -1128,9 +1128,9 @@ def chart_categories(hourly: list[dict[str, Any]]) -> list[str]:
 
 def indicator_display(hourly: list[dict[str, Any]], signals_by_ts: dict[int, dict[str, Any]], settings: dict[str, Any]) -> list[dict[str, Any]]:
     return [
-        {"name": "EMA 9", "style_name": "ema9", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_9"]) for row in hourly]},
-        {"name": "EMA 21", "style_name": "ema21", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_21"]) for row in hourly]},
-        {"name": "EMA 200 4h", "style_name": "ema200", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_200_4h"]) for row in hourly]},
+        {"name": "EMA Fast", "style_name": "ema9", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_fast"]) for row in hourly]},
+        {"name": "EMA Slow", "style_name": "ema21", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_slow"]) for row in hourly]},
+        {"name": "EMA Regime", "style_name": "ema200", "data": [round_or_none(signals_by_ts[int(row["event_ts_us"])]["ema_regime"]) for row in hourly]},
     ]
 
 
@@ -1149,15 +1149,15 @@ def cross_markers(hourly: list[dict[str, Any]], signals_by_ts: dict[int, dict[st
         cross = signal_row.get("cross", "")
         if cross not in {"long", "short"}:
             continue
-        ema_9 = signal_row["ema_9"]
-        ema_21 = signal_row["ema_21"]
-        if ema_9 is None or ema_21 is None:
+        ema_fast = signal_row["ema_fast"]
+        ema_slow = signal_row["ema_slow"]
+        if ema_fast is None or ema_slow is None:
             continue
         markers.append(
             {
                 "name": "bull cross" if cross == "long" else "bear cross",
                 "kind": "bull_cross" if cross == "long" else "bear_cross",
-                "value": [index, round((float(ema_9) + float(ema_21)) / 2, 2)],
+                "value": [index, round((float(ema_fast) + float(ema_slow)) / 2, 2)],
                 "time": chart_time_us(int(row["open_time_us"])),
                 "event_time": chart_time_us(int(row["event_ts_us"])),
             }

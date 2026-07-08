@@ -1,72 +1,151 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from typing import Any
 
-from ..config import Event
+import polars as pl
+from nuubot.signalers.emacross.emacross import build_emacross_rows as standard_emacross_rows
+from nuubot.signalers.emacross.emacross import check as standard_emacross_check
+
+from ..chart_items import bucket_index, chart_time, line_item, marker_item
+from ..config import BotConfig, Event, child_section, require_int, require_section, require_text
+from ..data import load_kline_candles
 
 
+KIND = "emacross"
 HOUR_MS = 3_600_000
+HOUR_US = HOUR_MS * 1000
 
 
-@dataclass(frozen=True, slots=True)
-class ClosedBar:
-    open_ts: int
-    close: float
+def validate_params(raw: dict[str, Any]) -> None:
+    signaler = require_section(raw, "signaler")
+    if require_text(signaler, "signal_kind") != KIND:
+        raise RuntimeError("emacross signaler received non-emacross config")
+    params = child_section(signaler, "signaler", KIND)
+    ema_fast = require_int(params, "ema_fast")
+    ema_slow = require_int(params, "ema_slow")
+    ema_regime = require_int(params, "ema_regime")
+    if ema_fast <= 0 or ema_slow <= 0 or ema_fast >= ema_slow:
+        raise RuntimeError("emacross requires 0 < ema_fast < ema_slow")
+    if ema_regime <= 0:
+        raise RuntimeError("emacross requires ema_regime > 0")
+    from ..data import timeframe_to_us
+
+    timeframe_to_us(require_text(params, "interval_signal"))
+    timeframe_to_us(require_text(params, "interval_regime"))
 
 
-def ema_cross_signals(events: tuple[Event, ...], fast: int, slow: int, bar_ms: int = HOUR_MS) -> tuple[Event, ...]:
-    bars = closed_bars(events, bar_ms)
-    if len(bars) <= slow:
-        return ()
-    fast_ema = ema_values([bar.close for bar in bars], fast)
-    slow_ema = ema_values([bar.close for bar in bars], slow)
-    signals: list[Event] = []
-    for index, bar in enumerate(bars[1:], start=1):
-        if index < slow:
+def load_data(config: BotConfig) -> tuple[pl.DataFrame, pl.DataFrame]:
+    validate_params(config.raw)
+    if config.data is not None:
+        return (
+            load_kline_candles(config.symbol, config.start, config.end, config.data, config.signaler.interval_signal),
+            load_kline_candles(
+                config.symbol,
+                config.start,
+                config.end,
+                config.data,
+                config.signaler.interval_regime,
+            ),
+        )
+    candles = event_candles(config.events, HOUR_MS)
+    return candles, candles
+
+
+def calc_data(config: BotConfig, data: tuple[pl.DataFrame, pl.DataFrame]) -> tuple[dict[str, Any], ...]:
+    candles, regime_candles = data
+    return standard_emacross_rows(
+        candles,
+        regime_candles,
+        ema_fast=config.signaler.ema_fast,
+        ema_slow=config.signaler.ema_slow,
+        ema_regime=config.signaler.ema_regime,
+    )
+
+
+def validate_calc(rows: tuple[dict[str, Any], ...]) -> None:
+    if not rows:
+        raise RuntimeError("emacross produced no rows")
+
+
+def signals(rows: tuple[dict[str, Any], ...]) -> tuple[Event, ...]:
+    output: list[Event] = []
+    for row in rows:
+        signal = standard_emacross_check(row)
+        if signal is None:
             continue
-        prev_diff = fast_ema[index - 1] - slow_ema[index - 1]
-        diff = fast_ema[index] - slow_ema[index]
-        side = ""
-        if prev_diff <= 0 < diff:
-            side = "long"
-        elif prev_diff >= 0 > diff:
-            side = "short"
-        if not side:
-            continue
-        # The crossover bar is closed. The signal belongs to the next bar open.
-        signal_ts = bar.open_ts + bar_ms
-        signals.append(
+        signal_ts = int(signal["signal_ts_us"]) // 1000
+        output.append(
             Event(
                 "signal",
                 signal_ts,
-                bid=bar.close,
-                ask=bar.close,
-                side=side,
-                signal_id=f"emacross:{signal_ts}:{side}",
-                crossover_bar_ts=bar.open_ts,
+                bid=float(row["close"]),
+                ask=float(row["close"]),
+                side=str(signal["side"]),
+                signal_id=str(signal["signal_id"]),
+                crossover_bar_ts=int(row["open_time_us"]) // 1000,
                 signal_bar_ts=signal_ts,
             )
         )
-    return tuple(signals)
+    return tuple(output)
 
 
-def closed_bars(events: tuple[Event, ...], bar_ms: int) -> tuple[ClosedBar, ...]:
-    bars: dict[int, ClosedBar] = {}
+def event_candles(events: tuple[Event, ...], bucket_ms: int) -> pl.DataFrame:
+    buckets: dict[int, dict[str, float | int]] = {}
     for event in sorted((row for row in events if row.kind == "quote"), key=lambda row: row.ts):
-        open_ts = event.ts // bar_ms * bar_ms
-        bars[open_ts] = ClosedBar(open_ts, (event.bid + event.ask) / 2)
-    return tuple(bars[key] for key in sorted(bars))
+        bucket = event.ts // bucket_ms * bucket_ms
+        mid = (event.bid + event.ask) / 2
+        row = buckets.get(bucket)
+        if row is None:
+            buckets[bucket] = {
+                "open_time_us": bucket * 1000,
+                "close_time_us": (bucket + bucket_ms) * 1000 - 1,
+                "event_ts_us": (bucket + bucket_ms) * 1000,
+                "open": mid,
+                "high": max(event.bid, event.ask, mid),
+                "low": min(event.bid, event.ask, mid),
+                "close": mid,
+                "volume": 0.0,
+            }
+        else:
+            row["high"] = max(float(row["high"]), event.bid, event.ask, mid)
+            row["low"] = min(float(row["low"]), event.bid, event.ask, mid)
+            row["close"] = mid
+    return pl.DataFrame(list(buckets.values()))
 
 
-def ema_values(values: list[float], span: int) -> list[float]:
-    if span <= 0:
-        raise RuntimeError("ema span must be > 0")
-    if not values:
+def chart_display(rows: tuple[dict[str, Any], ...], quote_ts: list[int], ema_fast: int, ema_slow: int) -> list[dict[str, Any]]:
+    if not rows:
         return []
-    alpha = 2 / (span + 1)
-    current = values[0]
-    output = [current]
-    for value in values[1:]:
-        current = value * alpha + current * (1 - alpha)
-        output.append(current)
+    return [
+        line_item(f"EMA {ema_fast}", ema_line(rows, "ema_fast", quote_ts), style_name="ema_fast"),
+        line_item(f"EMA {ema_slow}", ema_line(rows, "ema_slow", quote_ts), style_name="ema_slow"),
+        marker_item("Bull Cross", cross_markers(rows, quote_ts), "bull_cross", "bull_cross"),
+        marker_item("Bear Cross", cross_markers(rows, quote_ts), "bear_cross", "bear_cross"),
+    ]
+
+
+def ema_line(rows: tuple[dict[str, Any], ...], key: str, quote_ts: list[int]) -> list[list[float | None]]:
+    output: list[list[float | None]] = []
+    for row in rows:
+        value = row.get(key)
+        output.append([bucket_index(quote_ts, int(row["open_time_us"]) // 1000), round(float(value), 8) if value is not None else None])
     return output
+
+
+def cross_markers(rows: tuple[dict[str, Any], ...], quote_ts: list[int]) -> list[dict[str, Any]]:
+    markers = []
+    for row in rows:
+        cross = str(row.get("cross") or "")
+        if cross not in {"long", "short"} or row.get("ema_fast") is None or row.get("ema_slow") is None:
+            continue
+        open_ts = int(row["open_time_us"]) // 1000
+        markers.append(
+            {
+                "name": "bull cross" if cross == "long" else "bear cross",
+                "kind": "bull_cross" if cross == "long" else "bear_cross",
+                "value": [bucket_index(quote_ts, open_ts), round((float(row["ema_fast"]) + float(row["ema_slow"])) / 2, 8)],
+                "time": chart_time(open_ts),
+                "event_time": chart_time(int(row["event_ts_us"]) // 1000),
+            }
+        )
+    return markers

@@ -62,8 +62,8 @@ debug/reference artifacts. Playwright screenshots belong under the run's
 - one overall summary, then one summary per executor, using botrun-level
   win/loss/PnL where each `executor_start` to `executor_stop` lifecycle is one
   botrun;
-- ECharts chart with two taller price panels, one equity subchart under each
-  price panel, and one shared volume panel;
+- ECharts chart with two taller price panels, one MT5-style balance/equity
+  subchart under each price panel, and one shared volume panel;
 - expandable executor table with start, stop, botrun count, starting price, positions, and PnL;
 - nested configuration, grid levels, positions, orders, and fills tables.
 
@@ -85,10 +85,18 @@ fees, cycle PnL, and boundary-loss estimate. Grid allocation keeps 5% of the
 configured investment as reserve, then divides the remaining 95% across active
 buy levels only. Boundary levels `0` and the top level are still shown, but
 they have no allocated investment, size, buy price, or sell price.
+Grid percentage config is signal-relative: `sigdir_pct` is the bound in the
+signal direction and `oppdir_pct` is the opposite bound. For long entries,
+`sigdir_pct` sets the upper bound and `oppdir_pct` sets the lower bound. For
+short entries, `sigdir_pct` sets the lower bound and `oppdir_pct` sets the
+upper bound.
 
 EMA-cross signals follow the same no-lookahead timing contract as the main
 `nuubot2` proof path:
 
+- GridSim uses `nuubot.signalers.emacross.emacross.build_emacross_rows()` and
+  `check()` for EMA-cross calculations; it does not carry separate EMA-cross
+  math.
 - `crossover_bar`: the closed bar where fast/slow EMA actually crosses.
 - `signal_bar`: the next bar; the signal is emitted at this bar open after the
   crossover bar is confirmed closed.
@@ -97,12 +105,14 @@ EMA-cross signals follow the same no-lookahead timing contract as the main
 - grid upper/lower bounds and levels are recalculated per executor botrun from
   that executor's actual entry quote. Template `grid.entry_price` is only a
   fallback/display anchor for signal-driven runs.
-- each `signal_id` is consumed once to start the Executor 1 and Executor 2 pair;
-  stale or duplicate signals cannot start another pair.
+- each `signal_id` is consumed once to start Executor 1, plus Executor 2 when
+  `general.opp_executor = true`; stale or duplicate signals cannot re-enter.
 
 `bot_<id>.json` stores `signals[]` and executor lifecycle `events[]` with
 `signal_id`, `signal_ts`, `crossover_bar_ts`, and `signal_bar_ts` so timing can
 be audited without reading the HTML.
+It also stores `signaler_rows[]`, the standard EMA-cross rows used by both
+runtime signal emission and crossover chart dots.
 
 Use it as a research lane, not production code. The current production path
 remains the normal `nuubot2` package layout under `nuubot/**`. GridSim should
@@ -126,27 +136,45 @@ The current research runner proved:
 It generated the current Q1 2025 BTCUSDT EMA-cross report with:
 
 - prepared 1m Nautilus quote parquet replay;
-- `[signaler] signal_kind = "emacross"`, `fast = 9`, `slow = 21`;
+- `[signaler] signal_kind = "emacross"` with active params under
+  `[signaler.emacross]`: `ema_fast = 9`, `ema_slow = 21`,
+  `interval_signal = "1h"`, `ema_regime = 200`, and
+  `interval_regime = "4h"`;
 - 2 synchronized price panels, each 50% taller than the first report pass;
-- an equity subchart under each price panel;
+- an MT5-style balance/equity subchart under each price panel;
 - one shared volume panel;
 - panel labels `Executor 1` and `Executor 2`;
-- Executor 2 starts as the opposite-side grid and uses the same start/stop
-  timestamps as Executor 1;
-- Executor 1 follows the EMA-cross signal side/settings; Executor 2 is
-  generated as the opposite-side grid for proof work before research parameter
-  tuning;
+- `general.opp_executor = true`, so Executor 2 starts as the opposite-side grid
+  and uses the same start/stop timestamps as Executor 1;
+- Executor 1 follows the EMA-cross signal side/settings; Executor 2 has no
+  separate config and is generated only as the opposite-side proof leg;
 - report headline wins/losses are by executor botrun, not internal grid
   position rows;
 - signal markers are shown on both executor subcharts;
+- EMA fast/slow lines are signaler-owned chart display items and are shown on
+  each executor price panel for EMA-cross runs;
+- bull/bear crossover X markers are signaler-owned chart display items from the
+  standard EMA-cross rows; signal triangles remain on the later signal bar;
+- each grid box has a top label like `#15 Long +34 (5.00%) [3.45%]`, matching
+  the executor-local botrun number, side, rounded net PnL, net profit
+  percentage, and simple APR percentage; botrun id and side render neutral
+  while the PnL fragment is green for `>= 0` and red for `< 0`;
+- grid boxes and grid level lines are colored by executor botrun net PnL, not
+  by long/short side: green for `>= 0`, red for `< 0`;
+- each executor account panel renders two precomputed series: Balance in blue
+  and Equity in green, matching the MT5 balance/equity convention;
 - shared x-axis and ECharts y-axis auto-scaling;
 - one standalone `bot_<id>.html` file plus `config.toml`, `bot_<id>.db`,
   and `bot_<id>.json`.
+- Performance and Win/Loss cards include precomputed Net Profit % and APR.
+  Botrun rows and grid box labels include botrun-level Net Profit % and APR.
+  APR is simple annualization from elapsed duration, not compounding. Report
+  HTML and chart JS only display these precomputed values.
 
-Latest bot 8 proof stats after per-entry grid anchoring: `signals=91`,
-`consumed_signal_ids=25`, `combined_botruns=50`, `positions=708`,
-`orders=1866`, `fills=1416`, `wins=25`, `losses=25`,
-`net_pnl=-428.55696602`.
+Latest bot 8 proof stats after the APR/Net Profit % update:
+`combined_botruns=46`, `positions=644`, `orders=1702`, `fills=1288`,
+`wins=24`, `losses=22`, `net_pnl=240.79338459`,
+`net_profit_pct=2.40793385`, `apr_pct=2.41953898`.
 
 ## Integration Intent
 

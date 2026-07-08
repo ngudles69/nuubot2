@@ -5,9 +5,10 @@ from dataclasses import dataclass, field
 from nuubot.executors.grid.grid import GridExecutor, GridExecutorConfig, GridPlan
 
 from .config import BotConfig, Event
+from .executors import grid as grid_executor
 from .ledger import Ledger
 from .order import Order
-from .signalers.emacross import ema_cross_signals
+from .signalers import emacross, manual
 
 
 @dataclass(slots=True)
@@ -30,6 +31,7 @@ class RunOutput:
     second_ledger: Ledger | None = None
     second_events: list[dict[str, object]] = field(default_factory=list)
     signals: list[Event] = field(default_factory=list)
+    signaler_rows: tuple[dict[str, object], ...] = ()
 
     def executors(self) -> list[GridRuntime]:
         rows = [GridRuntime("gridbot", "Executor 1", self.plan, self.ledger, self.events)]
@@ -38,34 +40,51 @@ class RunOutput:
         return rows
 
 
+def validate_params(config: BotConfig) -> None:
+    if config.raw["executor"]["executor_kind"] == grid_executor.KIND:
+        grid_executor.validate_params(config.raw)
+    if config.signaler.signal_kind == manual.KIND:
+        manual.validate_params(config.raw)
+    elif config.signaler.signal_kind == emacross.KIND:
+        emacross.validate_params(config.raw)
+
+
 class ManualGridRunner:
     def __init__(self, config: BotConfig) -> None:
+        validate_params(config)
         self.config = config
-        self.config.account.reserve(config.grid.investment * 2)
+        self.config.account.reserve(config.grid.investment * (2 if config.opp_executor else 1))
         self.primary = self.build_runtime("gridbot", "Executor 1", config.grid.side)
-        self.secondary = self.build_runtime("bot2", "Executor 2", opposite_side(config.grid.side))
-        self.executors = [self.primary, self.secondary]
+        self.secondary = self.build_runtime("bot2", "Executor 2", opposite_side(config.grid.side)) if config.opp_executor else None
+        self.executors = [self.primary, *([self.secondary] if self.secondary is not None else [])]
         self.ledger = self.primary.ledger
         self.plan = self.primary.plan
         self.events = self.primary.events
         self.pending_signal: Event | None = None
         self.signals: list[Event] = []
-        self.generated_signals = (
-            list(ema_cross_signals(config.events, config.signaler.fast, config.signaler.slow))
-            if config.signaler.signal_kind == "emacross"
-            else []
-        )
+        if config.signaler.signal_kind == emacross.KIND:
+            signaler_data = emacross.load_data(config)
+            self.signaler_rows = emacross.calc_data(config, signaler_data)
+            emacross.validate_calc(self.signaler_rows)
+            self.generated_signals = list(emacross.signals(self.signaler_rows))
+        else:
+            signaler_data = manual.load_data(config)
+            self.signaler_rows = manual.calc_data(config, signaler_data)
+            manual.validate_calc(self.signaler_rows)
+            self.generated_signals = list(manual.signals(self.signaler_rows))
         self.used_signals: set[str] = set()
         self.last_exit_ts = -1
 
     def build_plan(self, side: str, entry_price: float | None = None) -> GridPlan:
+        above_entry_pct = self.config.grid.sigdir_pct if side == "long" else self.config.grid.oppdir_pct
+        below_entry_pct = self.config.grid.oppdir_pct if side == "long" else self.config.grid.sigdir_pct
         return GridExecutor(
             GridExecutorConfig(
-                investment=self.config.grid.investment,
-                upper_pct=self.config.grid.upper_pct,
-                lower_pct=self.config.grid.lower_pct,
-                levels=self.config.grid.levels,
-                reserve_pct=self.config.grid.reserve_pct,
+                self.config.grid.investment,
+                above_entry_pct,
+                below_entry_pct,
+                self.config.grid.levels,
+                self.config.grid.reserve_pct,
             )
         ).start_plan(side, entry_price if entry_price is not None else self.config.grid.entry_price)
 
@@ -74,7 +93,8 @@ class ManualGridRunner:
 
     def set_executor_sides(self, side: str) -> None:
         self.primary.plan = self.build_plan(side)
-        self.secondary.plan = self.build_plan(opposite_side(side))
+        if self.secondary is not None:
+            self.secondary.plan = self.build_plan(opposite_side(side))
         self.plan = self.primary.plan
 
     def run(self) -> RunOutput:
@@ -95,10 +115,11 @@ class ManualGridRunner:
             self.primary.plan,
             self.primary.ledger,
             self.primary.events,
-            self.secondary.plan,
-            self.secondary.ledger,
-            self.secondary.events,
+            self.secondary.plan if self.secondary is not None else None,
+            self.secondary.ledger if self.secondary is not None else None,
+            self.secondary.events if self.secondary is not None else [],
             self.signals,
+            self.signaler_rows,
         )
 
     def on_quote(self, quote: Event) -> None:
