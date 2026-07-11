@@ -24,6 +24,7 @@ Keep it current. If the project direction, confirmed requirement, or guiding con
 - [GridSim Research](research/gridsim/index.md): grid-bot simulator/analyzer research objective, current report contract, and integration boundary.
   - [GridSim Requirements](research/gridsim/requirements.md)
   - [GridSim Architecture](research/gridsim/architecture.md)
+  - [GridSim Botrun Analysis](research/gridsim/botrun_analysis.md)
 
 ## Current Rule
 

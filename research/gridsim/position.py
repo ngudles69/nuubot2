@@ -13,6 +13,7 @@ class Position:
     status: str = "open"
     opened_at: int | None = None
     closed_at: int | None = None
+    trade_failure_reason: str = ""
 
     def apply_fill(self, side: str, qty: float, price: float, fee: float, ts: int) -> None:
         if self.opened_at is None:

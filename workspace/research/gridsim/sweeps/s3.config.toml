@@ -1,0 +1,87 @@
+[sweep]
+doc = """
+Sweep 3: EMA-cross tradebot baseline.
+Uses the same BTCUSDT data windows and EMA-cross parameter family as Sweeps 1
+and 2. The executor is a simple one-entry one-exit ATR R:R tradebot intended
+to become the plain baseline after optimization.
+"""
+
+# Classic bull: strong trend after 2020 accumulation.
+[[sweep.date_ranges]]
+name = "2020-Q4-BTC-CLASSIC-BULL"
+
+# Volatile bull: strong but choppy 2021 run-up.
+[[sweep.date_ranges]]
+name = "2021-Q1-BTC-VOLATILE-BULL"
+
+# Modern bull: ETF-era bull move.
+[[sweep.date_ranges]]
+name = "2024-Q1-BTC-MODERN-BULL"
+
+# Crash quarter: classic 2021 crash.
+[[sweep.date_ranges]]
+name = "2021-Q2-BTC-CRASH"
+
+# Black swan bear: severe 2022 deleveraging quarter.
+[[sweep.date_ranges]]
+name = "2022-Q2-BTC-BLACK-SWAN-BEAR"
+
+# Recent bear: newer bearish quarter.
+[[sweep.date_ranges]]
+name = "2025-Q4-BTC-RECENT-BEAR"
+
+[sweep.parameters.signaler.emacross]
+ema_fast = { start = 7, stop = 11, step = 2 }
+ema_regime = [100, 200]
+
+[sweep.parameters.executor.tradebot]
+atr_multiple = [0.5, 1.0, 1.5, 2.0]
+reward_r_multiple = [1.0, 2.0, 3.0]
+
+[general]
+name = "btc market regime ema tradebot sweep"
+symbol = "BTCUSDT"
+start = "2020-10-01"
+end = "2020-12-31"
+opp_executor = false
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[risk]
+risk_kind = "research"
+
+[executor]
+executor_kind = "tradebot"
+
+[executor.tradebot]
+side = "long"
+entry_price = 100
+investment = 2000
+risk_pct = 1
+atr_multiple = 1
+reward_r_multiple = 2
+stop_r_multiple = 1
+trail_stop = false
+trail_r_multiple = 1
+min_notional = 10
+
+[data]
+source = "nautilus_quotes"
+data_root = "/home/pc/workspace/data"
+timeframe = "1m"
+
+[account]
+name = "research"
+starting_equity = 10000
+leverage = 1
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+slippage_pct = 0.03

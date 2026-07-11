@@ -1,0 +1,56 @@
+[sweep]
+doc = """
+Sweep 12: Sim pbot 1-month smoke cloned from Sweep 2 core settings.
+This validates the simulator-backed pyramid executor through the sweep path.
+"""
+
+[[sweep.date_ranges]]
+label = "2021-JAN-BTC-SMOKE"
+start = "2021-01-01"
+end = "2021-01-31"
+
+[general]
+name = "btc jan ema simpbot smoke"
+symbol = "BTCUSDT"
+start = "2021-01-01"
+end = "2021-01-31"
+opp_executor = false
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[risk]
+risk_kind = "research"
+
+[executor]
+executor_kind = "simpbot"
+
+[executor.pbot]
+side = "long"
+entry_price = 100
+investment = 2000
+risk_pct = 0.25
+stop_loss_pct = 2
+add_r_multiples = [1, 2, 3]
+add_size_multipliers = [1, 1, 1]
+trail_r_multiple = 0.5
+
+[data]
+source = "nautilus_quotes"
+data_root = "/home/pc/workspace/data"
+timeframe = "1m"
+
+[account]
+name = "research"
+starting_equity = 10000
+leverage = 1
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+slippage_pct = 0.03

@@ -8,7 +8,7 @@ from typing import Any
 
 from .config import load_bot_config
 from .report import write_result
-from .runner import ManualGridRunner
+from .runner_select import run_config
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +26,7 @@ class SweeprunRunner:
         cleanup_sweeprun(spec)
         started = perf_counter()
         config = load_bot_config(spec.config_path)
-        output = ManualGridRunner(config).run()
+        output = run_config(config)
         result = write_result(
             spec.run_dir,
             spec.config_path,

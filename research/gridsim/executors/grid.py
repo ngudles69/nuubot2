@@ -29,6 +29,15 @@ def validate_params(raw: dict[str, Any]) -> None:
         raise RuntimeError("grid sigdir_pct must be > 0")
     if require_number(grid, "oppdir_pct") <= 0:
         raise RuntimeError("grid oppdir_pct must be > 0")
+    has_sigdir_atr = "sigdir_atr_multiple" in grid
+    has_oppdir_atr = "oppdir_atr_multiple" in grid
+    if has_sigdir_atr != has_oppdir_atr:
+        raise RuntimeError("grid ATR bounds need both sigdir_atr_multiple and oppdir_atr_multiple")
+    if has_sigdir_atr:
+        if require_number(grid, "sigdir_atr_multiple") <= 0:
+            raise RuntimeError("grid sigdir_atr_multiple must be > 0")
+        if require_number(grid, "oppdir_atr_multiple") <= 0:
+            raise RuntimeError("grid oppdir_atr_multiple must be > 0")
     if require_int(grid, "levels") < 3:
         raise RuntimeError("grid levels must be >= 3")
     reserve_pct = float(grid.get("reserve_pct", 5.0))

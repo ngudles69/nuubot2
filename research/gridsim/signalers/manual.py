@@ -3,10 +3,16 @@ from __future__ import annotations
 from typing import Any
 
 from ..chart_items import bucket_index, chart_time, marker_item
-from ..config import BotConfig, Event, executor_entry_price, require_section, require_text
+from ..config import BotConfig, ENTER_LONG, ENTER_SHORT, Event, executor_entry_price, is_entry_signal, require_section, require_text, signal_entry_side
 
 
 KIND = "manual"
+SIGNAL_LIST = {ENTER_LONG, ENTER_SHORT}
+CAPABILITIES = {
+    "signal_list": SIGNAL_LIST,
+    "fields": {"atr", "action", "payload"},
+    "payload_paths": {"*"},
+}
 
 
 def validate_params(raw: dict[str, Any]) -> None:
@@ -40,7 +46,9 @@ def chart_display(
 ) -> list[dict[str, Any]]:
     markers = []
     for event in signals if signals is not None else [row for row in config.events if row.kind == "signal"]:
-        side = event.side if event.side in {"long", "short"} else plan.side
+        if not is_entry_signal(event):
+            continue
+        side = signal_entry_side(event)
         price = signal_marker_price(event, side, quote_ts, rows, executor_entry_price(config))
         markers.append(
             {

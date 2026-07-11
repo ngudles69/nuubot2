@@ -10,11 +10,15 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 from time import perf_counter
 from typing import Any
 import tomllib
 
+from . import daterange
 from .config import SWEEP_CONFIG_ROOT, SWEEP_DB_PATH, SWEEPRUN_ROOT, validate_params
+from .executor_registry import executor_family
+from .executor_validation import validate_executor_params
 from .sweeprun import SweeprunRunner, SweeprunSpec
 
 
@@ -43,6 +47,9 @@ create table if not exists sweeprun (
   config_path text not null,
   run_dir text not null,
   db_path text not null,
+  date_range_name text,
+  date_range_start text,
+  date_range_end text,
   result_json text not null default '{}',
   error_text text,
   created_at text not null,
@@ -52,70 +59,158 @@ create table if not exists sweeprun (
 )
 """
 
-CREATE_SWEEPRUN_SUMMARY_VIEW_SQL = """
-create view sweeprun_summary as
-select
-  sweep_id,
-  run_no,
-  run_id,
-  status,
-  config_path,
-  run_dir,
-  db_path,
-  started_at,
-  ended_at,
-  error_text,
-  json_extract(result_json, '$.config.symbol') as symbol,
-  json_extract(result_json, '$.config.start') as start,
-  json_extract(result_json, '$.config.end') as end,
-  json_extract(result_json, '$.config.opp_executor') as opp_executor,
-  json_extract(result_json, '$.config.signal_kind') as signal_kind,
-  json_extract(result_json, '$.config.executor_kind') as executor_kind,
-  json_extract(result_json, '$.config.ema_fast') as ema_fast,
-  json_extract(result_json, '$.config.ema_slow') as ema_slow,
-  json_extract(result_json, '$.config.ema_regime') as ema_regime,
-  json_extract(result_json, '$.config.interval_signal') as interval_signal,
-  json_extract(result_json, '$.config.interval_regime') as interval_regime,
-  json_extract(result_json, '$.config.side') as side,
-  json_extract(result_json, '$.config.investment') as investment,
-  json_extract(result_json, '$.config.sigdir_pct') as sigdir_pct,
-  json_extract(result_json, '$.config.oppdir_pct') as oppdir_pct,
-  json_extract(result_json, '$.config.levels') as levels,
-  json_extract(result_json, '$.config.reserve_pct') as reserve_pct,
-  json_extract(result_json, '$.config.risk_pct') as risk_pct,
-  json_extract(result_json, '$.config.stop_loss_pct') as stop_loss_pct,
-  json_extract(result_json, '$.config.add_r_multiples') as add_r_multiples,
-  json_extract(result_json, '$.config.add_size_multipliers') as add_size_multipliers,
-  json_extract(result_json, '$.config.trail_r_multiple') as trail_r_multiple,
-  json_extract(result_json, '$.stats.botruns') as botruns,
-  json_extract(result_json, '$.stats.wins') as wins,
-  json_extract(result_json, '$.stats.losses') as losses,
-  json_extract(result_json, '$.stats.flats') as flats,
-  json_extract(result_json, '$.stats.net_pnl') as net_profit,
-  json_extract(result_json, '$.stats.net_pnl') as net_pnl,
-  json_extract(result_json, '$.stats.net_profit_pct') as net_profit_pct,
-  json_extract(result_json, '$.stats.apr_pct') as apr_pct,
-  json_extract(result_json, '$.stats.max_drawdown_source') as max_dd_source,
-  json_extract(result_json, '$.stats.max_drawdown') as max_dd,
-  json_extract(result_json, '$.stats.max_drawdown_pct') as max_dd_pct,
-  json_extract(result_json, '$.stats.total_drawdown') as total_dd,
-  json_extract(result_json, '$.stats.average_drawdown') as average_dd,
-  json_extract(result_json, '$.stats.longest_drawdown') as longest_dd,
-  json_extract(result_json, '$.stats.botrun_max_drawdown') as botrun_max_dd,
-  json_extract(result_json, '$.stats.botrun_max_drawdown_pct') as botrun_max_dd_pct,
-  json_extract(result_json, '$.stats.gross_profit') as gross_profit,
-  json_extract(result_json, '$.stats.gross_loss') as gross_loss,
-  json_extract(result_json, '$.stats.expected_value') as expected_value,
-  json_extract(result_json, '$.stats.profit_factor') as profit_factor,
-  json_extract(result_json, '$.stats.payoff_ratio') as payoff_ratio,
-  json_extract(result_json, '$.stats.fees') as fees,
-  json_extract(result_json, '$.stats.ending_equity') as ending_equity,
-  json_extract(result_json, '$.timing_seconds') as timing_seconds
-from sweeprun
+CREATE_DATE_RANGE_SQL = """
+create table if not exists date_range (
+  date_range_name text primary key,
+  start text not null,
+  end text not null,
+  description text not null default '',
+  source text not null default 'registry'
+)
 """
 
-CREATE_SWEEPRUN_EXECUTOR_SUMMARY_VIEW_SQL = """
-create view sweeprun_executor_summary as
+SWEEPRUN_EXTRA_COLUMNS = {
+    "date_range_name": "text",
+    "date_range_start": "text",
+    "date_range_end": "text",
+}
+
+CONFIG_RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("date_range_name", "text"),
+    ("date_range_start", "text"),
+    ("date_range_end", "text"),
+    ("symbol", "text"),
+    ("start", "text"),
+    ("end", "text"),
+    ("opp_executor", "integer"),
+    ("signal_kind", "text"),
+    ("executor_kind", "text"),
+    ("risk_kind", "text"),
+    ("signaler_name", "text"),
+    ("executor_param_name", "text"),
+    ("run_name", "text"),
+    ("combo_name", "text"),
+    ("executor_side", "text"),
+    ("entry_price", "real"),
+    ("investment", "real"),
+    ("risk_pct", "real"),
+    ("atr_multiple", "real"),
+    ("reward_r_multiple", "real"),
+    ("stop_r_multiple", "real"),
+    ("trail_stop", "integer"),
+    ("trail_r_multiple", "real"),
+    ("min_notional", "real"),
+    ("sigdir_atr_multiple", "real"),
+    ("oppdir_atr_multiple", "real"),
+    ("signaler_config_json", "text"),
+    ("executor_config_json", "text"),
+    ("risk_config_json", "text"),
+)
+
+STAT_RESULT_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("bot", "text", "bot"),
+    ("duration_seconds", "real", "duration_seconds"),
+    ("active_duration_seconds", "real", "active_duration_seconds"),
+    ("apr_basis", "text", "apr_basis"),
+    ("botruns", "integer", "botruns"),
+    ("positions", "integer", "positions"),
+    ("closed_positions", "integer", "closed_positions"),
+    ("orders", "integer", "orders"),
+    ("fills", "integer", "fills"),
+    ("canceled_orders", "integer", "canceled_orders"),
+    ("wins", "integer", "wins"),
+    ("losses", "integer", "losses"),
+    ("flats", "integer", "flats"),
+    ("win_pct", "real", "win_pct"),
+    ("loss_pct", "real", "loss_pct"),
+    ("net_profit", "real", "net_pnl"),
+    ("net_pnl", "real", "net_pnl"),
+    ("net_profit_pct", "real", "net_profit_pct"),
+    ("apr_pct", "real", "apr_pct"),
+    ("gross_profit", "real", "gross_profit"),
+    ("gross_loss", "real", "gross_loss"),
+    ("expected_value", "real", "expected_value"),
+    ("profit_factor", "real", "profit_factor"),
+    ("payoff_ratio", "real", "payoff_ratio"),
+    ("sharpe_ratio", "real", "sharpe_ratio"),
+    ("average_win_size", "real", "average_win_size"),
+    ("largest_win_size", "real", "largest_win_size"),
+    ("smallest_win_size", "real", "smallest_win_size"),
+    ("longest_win_streak", "integer", "longest_win_streak"),
+    ("average_loss_size", "real", "average_loss_size"),
+    ("largest_loss_size", "real", "largest_loss_size"),
+    ("smallest_loss_size", "real", "smallest_loss_size"),
+    ("longest_loss_streak", "integer", "longest_loss_streak"),
+    ("max_dd_source", "text", "max_drawdown_source"),
+    ("max_dd", "real", "max_drawdown"),
+    ("max_dd_pct", "real", "max_drawdown_pct"),
+    ("total_dd", "real", "total_drawdown"),
+    ("average_dd", "real", "average_drawdown"),
+    ("longest_dd", "integer", "longest_drawdown"),
+    ("recovery_factor", "real", "recovery_factor"),
+    ("botrun_max_dd", "real", "botrun_max_drawdown"),
+    ("botrun_max_dd_pct", "real", "botrun_max_drawdown_pct"),
+    ("fees", "real", "fees"),
+    ("ending_equity", "real", "ending_equity"),
+    ("long_botruns", "integer", "long_botruns"),
+    ("long_win_pct", "real", "long_win_pct"),
+    ("long_net_pnl", "real", "long_net_pnl"),
+    ("long_average_profit", "real", "long_average_profit"),
+    ("long_max_dd", "real", "long_max_dd"),
+    ("long_profit_factor", "real", "long_profit_factor"),
+    ("long_sharpe_ratio", "real", "long_sharpe_ratio"),
+    ("short_botruns", "integer", "short_botruns"),
+    ("short_win_pct", "real", "short_win_pct"),
+    ("short_net_pnl", "real", "short_net_pnl"),
+    ("short_average_profit", "real", "short_average_profit"),
+    ("short_max_dd", "real", "short_max_dd"),
+    ("short_profit_factor", "real", "short_profit_factor"),
+    ("short_sharpe_ratio", "real", "short_sharpe_ratio"),
+)
+
+
+def result_column_defs() -> str:
+    columns = [f"{name} {kind}" for name, kind in CONFIG_RESULT_COLUMNS]
+    columns.extend(f"{name} {kind}" for name, kind, _source in STAT_RESULT_COLUMNS)
+    return ",\n  ".join(columns)
+
+
+def result_columns_dict() -> dict[str, str]:
+    columns = {name: kind for name, kind in CONFIG_RESULT_COLUMNS}
+    columns.update({name: kind for name, kind, _source in STAT_RESULT_COLUMNS})
+    columns["timing_seconds"] = "real"
+    return columns
+
+
+RESULT_COLUMN_NAMES = [name for name, _kind in CONFIG_RESULT_COLUMNS] + [name for name, _kind, _source in STAT_RESULT_COLUMNS] + ["timing_seconds"]
+
+CREATE_SWEEPRUN_RESULT_SQL = f"""
+create table if not exists sweeprun_result (
+  sweep_id integer not null,
+  run_no integer not null,
+  run_id text not null,
+  {result_column_defs()},
+  timing_seconds real,
+  primary key (sweep_id, run_no)
+)
+"""
+
+CREATE_SWEEPRUN_EXECUTOR_RESULT_SQL = f"""
+create table if not exists sweeprun_executor_result (
+  sweep_id integer not null,
+  run_no integer not null,
+  run_id text not null,
+  executor_index integer not null,
+  executor_name text,
+  executor_title text,
+  {result_column_defs()},
+  timing_seconds real,
+  primary key (sweep_id, run_no, executor_index)
+)
+"""
+
+CREATE_SWEEPRUN_SUMMARY_VIEW_SQL = f"""
+create view sweeprun_summary as
 select
   r.sweep_id,
   r.run_no,
@@ -127,56 +222,145 @@ select
   r.started_at,
   r.ended_at,
   r.error_text,
-  json_extract(e.value, '$.index') as executor_index,
-  json_extract(e.value, '$.name') as executor_name,
-  json_extract(e.value, '$.title') as executor_title,
-  json_extract(r.result_json, '$.config.symbol') as symbol,
-  json_extract(r.result_json, '$.config.start') as start,
-  json_extract(r.result_json, '$.config.end') as end,
-  json_extract(r.result_json, '$.config.opp_executor') as opp_executor,
-  json_extract(r.result_json, '$.config.signal_kind') as signal_kind,
-  json_extract(r.result_json, '$.config.executor_kind') as executor_kind,
-  json_extract(r.result_json, '$.config.ema_fast') as ema_fast,
-  json_extract(r.result_json, '$.config.ema_slow') as ema_slow,
-  json_extract(r.result_json, '$.config.ema_regime') as ema_regime,
-  json_extract(r.result_json, '$.config.interval_signal') as interval_signal,
-  json_extract(r.result_json, '$.config.interval_regime') as interval_regime,
-  json_extract(r.result_json, '$.config.side') as side,
-  json_extract(r.result_json, '$.config.investment') as investment,
-  json_extract(r.result_json, '$.config.sigdir_pct') as sigdir_pct,
-  json_extract(r.result_json, '$.config.oppdir_pct') as oppdir_pct,
-  json_extract(r.result_json, '$.config.levels') as levels,
-  json_extract(r.result_json, '$.config.reserve_pct') as reserve_pct,
-  json_extract(r.result_json, '$.config.risk_pct') as risk_pct,
-  json_extract(r.result_json, '$.config.stop_loss_pct') as stop_loss_pct,
-  json_extract(r.result_json, '$.config.add_r_multiples') as add_r_multiples,
-  json_extract(r.result_json, '$.config.add_size_multipliers') as add_size_multipliers,
-  json_extract(r.result_json, '$.config.trail_r_multiple') as trail_r_multiple,
-  json_extract(e.value, '$.stats.botruns') as botruns,
-  json_extract(e.value, '$.stats.wins') as wins,
-  json_extract(e.value, '$.stats.losses') as losses,
-  json_extract(e.value, '$.stats.flats') as flats,
-  json_extract(e.value, '$.stats.net_pnl') as net_profit,
-  json_extract(e.value, '$.stats.net_pnl') as net_pnl,
-  json_extract(e.value, '$.stats.net_profit_pct') as net_profit_pct,
-  json_extract(e.value, '$.stats.apr_pct') as apr_pct,
-  json_extract(e.value, '$.stats.max_drawdown_source') as max_dd_source,
-  json_extract(e.value, '$.stats.max_drawdown') as max_dd,
-  json_extract(e.value, '$.stats.max_drawdown_pct') as max_dd_pct,
-  json_extract(e.value, '$.stats.total_drawdown') as total_dd,
-  json_extract(e.value, '$.stats.average_drawdown') as average_dd,
-  json_extract(e.value, '$.stats.longest_drawdown') as longest_dd,
-  json_extract(e.value, '$.stats.botrun_max_drawdown') as botrun_max_dd,
-  json_extract(e.value, '$.stats.botrun_max_drawdown_pct') as botrun_max_dd_pct,
-  json_extract(e.value, '$.stats.gross_profit') as gross_profit,
-  json_extract(e.value, '$.stats.gross_loss') as gross_loss,
-  json_extract(e.value, '$.stats.expected_value') as expected_value,
-  json_extract(e.value, '$.stats.profit_factor') as profit_factor,
-  json_extract(e.value, '$.stats.payoff_ratio') as payoff_ratio,
-  json_extract(e.value, '$.stats.fees') as fees,
-  json_extract(e.value, '$.stats.ending_equity') as ending_equity,
-  json_extract(r.result_json, '$.timing_seconds') as timing_seconds
-from sweeprun r, json_each(r.result_json, '$.executors') e
+  s.{", s.".join(RESULT_COLUMN_NAMES)}
+from sweeprun r
+left join sweeprun_result s
+  on s.sweep_id = r.sweep_id
+ and s.run_no = r.run_no
+"""
+
+CREATE_SWEEPRUN_EXECUTOR_SUMMARY_VIEW_SQL = f"""
+create view sweeprun_executor_summary as
+select
+  r.sweep_id,
+  r.run_no,
+  r.run_id,
+  r.run_id as sweeprun_id,
+  r.status,
+  r.config_path,
+  r.run_dir,
+  r.db_path,
+  r.started_at,
+  r.ended_at,
+  r.error_text,
+  e.executor_index,
+  e.executor_index as executor_id,
+  e.executor_name,
+  e.executor_title,
+  e.date_range_name as datename,
+  e.{", e.".join(RESULT_COLUMN_NAMES)}
+from sweeprun r
+join sweeprun_executor_result e
+  on e.sweep_id = r.sweep_id
+and e.run_no = r.run_no
+"""
+
+CREATE_SWEEP_EXECUTOR_STANDARD_RESULT_VIEW_SQL = """
+create view sweep_executor_standard_result as
+with base as (
+  select
+    e.sweep_id,
+    e.run_no,
+    e.run_id,
+    e.executor_index,
+    e.executor_kind,
+    e.executor_param_name,
+    e.signal_kind,
+    e.signaler_name,
+    e.symbol,
+    e.run_name,
+    e.date_range_name,
+    e.date_range_start,
+    e.date_range_end,
+    e.duration_seconds,
+    e.timing_seconds,
+    e.botruns,
+    e.wins,
+    e.losses,
+    e.win_pct,
+    e.net_profit,
+    e.gross_profit,
+    e.gross_loss,
+    e.fees,
+    e.net_profit_pct,
+    e.apr_pct,
+    e.max_dd,
+    e.max_dd_pct,
+    r.started_at,
+    r.ended_at
+  from sweeprun_executor_result e
+  join sweeprun r
+    on r.sweep_id = e.sweep_id
+   and r.run_no = e.run_no
+)
+select
+  'period' as row_type,
+  1 as row_order,
+  run_no as period_order,
+  sweep_id,
+  run_no,
+  run_id,
+  executor_index,
+  executor_kind,
+  executor_param_name,
+  signal_kind,
+  signaler_name,
+  symbol,
+  run_name,
+  date_range_name as period,
+  timing_seconds as timing_s,
+  botruns,
+  wins,
+  losses,
+  win_pct as win_rate_pct,
+  net_profit,
+  gross_profit,
+  gross_loss,
+  fees,
+  net_profit_pct,
+  apr_pct,
+  max_dd,
+  max_dd_pct
+from base
+union all
+select
+  'rollup' as row_type,
+  2 as row_order,
+  999999 as period_order,
+  sweep_id,
+  null as run_no,
+  null as run_id,
+  executor_index,
+  executor_kind,
+  executor_param_name,
+  signal_kind,
+  signaler_name,
+  symbol,
+  run_name,
+  min(date_range_name) || '-' || max(date_range_name) as period,
+  (julianday(max(ended_at)) - julianday(min(started_at))) * 86400.0 as timing_s,
+  sum(botruns) as botruns,
+  sum(wins) as wins,
+  sum(losses) as losses,
+  100.0 * sum(wins) / nullif(sum(botruns), 0) as win_rate_pct,
+  sum(net_profit) as net_profit,
+  sum(gross_profit) as gross_profit,
+  sum(gross_loss) as gross_loss,
+  sum(fees) as fees,
+  sum(net_profit_pct) as net_profit_pct,
+  sum(net_profit_pct) * 31536000.0 / nullif(sum(duration_seconds), 0) as apr_pct,
+  max(max_dd) as max_dd,
+  max(max_dd_pct) as max_dd_pct
+from base
+group by
+  sweep_id,
+  executor_index,
+  executor_kind,
+  executor_param_name,
+  signal_kind,
+  signaler_name,
+  symbol,
+  run_name
 """
 
 
@@ -184,6 +368,7 @@ from sweeprun r, json_each(r.result_json, '$.executors') e
 class GeneratedSweeprun:
     spec: SweeprunSpec
     config: dict[str, Any]
+    date_range: daterange.DateRange
 
 
 class SweepManager:
@@ -242,26 +427,31 @@ class SweepManager:
 
     def summary(self, sweep_id: int | None = None, executor: int | None = None, sort_by: str = "net_pnl", limit: int | None = None) -> list[dict[str, Any]]:
         self.init_db()
-        where = ""
+        table = "sweeprun_summary" if executor is None else "sweeprun_executor_summary"
+        where_clauses = []
         params: list[Any] = []
         if sweep_id is not None:
-            where = "where sweep_id = ?"
+            where_clauses.append("sweep_id = ?")
             params.append(sweep_id)
+        if executor is not None:
+            where_clauses.append("executor_index = ?")
+            params.append(executor)
+        where = f"where {' and '.join(where_clauses)}" if where_clauses else ""
         with closing(self.connect()) as con:
             rows = [
                 dict(row)
                 for row in con.execute(
                     f"""
-                    select sweep_id, run_no, run_id, status, config_path, run_dir,
-                           result_json, error_text, started_at, ended_at
-                    from sweeprun
+                    select *
+                    from {table}
                     {where}
                     order by sweep_id, run_no
                     """,
                     params,
                 )
             ]
-        output = [sweeprun_summary(row, executor) for row in rows]
+        metric_scope = "combined" if executor is None else f"Executor {executor}"
+        output = [{**row, "metric_scope": row.get("executor_title") or metric_scope} for row in rows]
         output.sort(key=lambda row: summary_sort_value(row, sort_by), reverse=True)
         if limit is not None:
             output = output[: max(0, int(limit))]
@@ -290,8 +480,15 @@ class SweepManager:
 
     def run_generated(self, generated: list[GeneratedSweeprun], workers: int) -> list[dict[str, Any]]:
         specs = [row.spec for row in generated]
+        progress = SweepProgress(len(specs))
+        progress.update(0)
         if workers == 1:
-            return [self.run_one(spec) for spec in specs]
+            results = []
+            for spec in specs:
+                result = self.run_one(spec)
+                results.append(result)
+                progress.update(len(results), f"{spec.run_id} {result['status']}")
+            return results
         results: list[dict[str, Any]] = []
         for spec in specs:
             self.update_sweeprun(spec, status="running", started_at=utc_now(), error_text=None)
@@ -300,15 +497,38 @@ class SweepManager:
             for future in as_completed(futures):
                 result = future.result()
                 spec = futures[future]
-                self.update_sweeprun(spec, status=str(result["status"]), ended_at=utc_now(), result_json=json_compact(result), error_text=result.get("error_text"))
+                self.finish_sweeprun(spec, result)
                 results.append(result)
+                progress.update(len(results), f"{spec.run_id} {result['status']}")
         return sorted(results, key=lambda row: int(row["run_no"]))
 
     def run_one(self, spec: SweeprunSpec) -> dict[str, Any]:
         self.update_sweeprun(spec, status="running", started_at=utc_now(), error_text=None)
         result = run_sweeprun_worker(spec)
-        self.update_sweeprun(spec, status=str(result["status"]), ended_at=utc_now(), result_json=json_compact(result), error_text=result.get("error_text"))
+        self.finish_sweeprun(spec, result)
         return result
+
+    def finish_sweeprun(self, spec: SweeprunSpec, result: dict[str, Any]) -> None:
+        with closing(self.connect()) as con:
+            con.execute(
+                """
+                update sweeprun
+                set status = ?, ended_at = ?, result_json = ?, error_text = ?
+                where sweep_id = ? and run_no = ?
+                """,
+                (
+                    str(result["status"]),
+                    utc_now(),
+                    json_compact(result),
+                    result.get("error_text"),
+                    spec.sweep_id,
+                    spec.run_no,
+                ),
+            )
+            delete_sweeprun_results(con, spec.sweep_id, spec.run_no)
+            if result.get("status") == "complete":
+                insert_sweeprun_results(con, spec, result)
+            con.commit()
 
     def config_path(self, sweep_id: int) -> Path:
         self.sweep_config_root.mkdir(parents=True, exist_ok=True)
@@ -317,6 +537,8 @@ class SweepManager:
 
     def cleanup_sweep(self, sweep_id: int) -> int:
         with closing(self.connect()) as con:
+            con.execute("delete from sweeprun_executor_result where sweep_id = ?", (sweep_id,))
+            con.execute("delete from sweeprun_result where sweep_id = ?", (sweep_id,))
             con.execute("delete from sweeprun where sweep_id = ?", (sweep_id,))
             con.commit()
         self.sweeprun_root.mkdir(parents=True, exist_ok=True)
@@ -330,10 +552,14 @@ class SweepManager:
     def insert_sweepruns(self, rows: list[GeneratedSweeprun]) -> None:
         now = utc_now()
         with closing(self.connect()) as con:
+            upsert_date_ranges(con, [row.date_range for row in rows])
             con.executemany(
                 """
-                insert into sweeprun (sweep_id, run_no, run_id, status, config_path, run_dir, db_path, created_at)
-                values (?, ?, ?, 'generated', ?, ?, ?, ?)
+                insert into sweeprun (
+                  sweep_id, run_no, run_id, status, config_path, run_dir, db_path,
+                  date_range_name, date_range_start, date_range_end, created_at
+                )
+                values (?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -343,6 +569,9 @@ class SweepManager:
                         str(row.spec.config_path),
                         str(row.spec.run_dir),
                         str(row.spec.db_path),
+                        row.date_range.name,
+                        row.date_range.start,
+                        row.date_range.end,
                         now,
                     )
                     for row in rows
@@ -357,10 +586,23 @@ class SweepManager:
         with closing(self.connect()) as con:
             con.execute(CREATE_SWEEP_SQL)
             con.execute(CREATE_SWEEPRUN_SQL)
+            ensure_columns(con, "sweeprun", SWEEPRUN_EXTRA_COLUMNS)
+            con.execute(CREATE_DATE_RANGE_SQL)
+            con.execute(CREATE_SWEEPRUN_RESULT_SQL)
+            con.execute(CREATE_SWEEPRUN_EXECUTOR_RESULT_SQL)
+            ensure_columns(con, "sweeprun_result", result_columns_dict())
+            ensure_columns(con, "sweeprun_executor_result", {"executor_name": "text", "executor_title": "text", **result_columns_dict()})
+            backfill_window_apr(con, "sweeprun_result")
+            backfill_window_apr(con, "sweeprun_executor_result")
+            backfill_config_dimensions(con, "sweeprun_result")
+            backfill_config_dimensions(con, "sweeprun_executor_result")
+            refresh_date_ranges(con)
             con.execute("drop view if exists sweeprun_summary")
             con.execute("drop view if exists sweeprun_executor_summary")
+            con.execute("drop view if exists sweep_executor_standard_result")
             con.execute(CREATE_SWEEPRUN_SUMMARY_VIEW_SQL)
             con.execute(CREATE_SWEEPRUN_EXECUTOR_SUMMARY_VIEW_SQL)
+            con.execute(CREATE_SWEEP_EXECUTOR_STANDARD_RESULT_VIEW_SQL)
             con.commit()
 
     def connect(self) -> sqlite3.Connection:
@@ -392,6 +634,350 @@ class SweepManager:
 
     def update_sweeprun(self, spec: SweeprunSpec, **values: Any) -> None:
         update_row(self.connect, "sweeprun", "sweep_id = ? and run_no = ?", [spec.sweep_id, spec.run_no], values)
+
+
+class SweepProgress:
+    def __init__(self, total: int, width: int = 30) -> None:
+        self.total = max(0, total)
+        self.width = max(10, width)
+        self.enabled = bool(self.total) and sys.stderr.isatty()
+        self._last_len = 0
+
+    def update(self, completed: int, label: str = "") -> None:
+        if not self.enabled:
+            return
+        completed = max(0, min(completed, self.total))
+        filled = int(self.width * completed / self.total) if self.total else self.width
+        bar = "#" * filled + "-" * (self.width - filled)
+        text = f"[{bar}] {completed}/{self.total}"
+        if label:
+            text = f"{text} {label}"
+        padding = " " * max(0, self._last_len - len(text))
+        end = "\n" if completed >= self.total else ""
+        print(f"\r{text}{padding}", end=end, file=sys.stderr, flush=True)
+        self._last_len = len(text)
+
+
+def ensure_columns(con: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+    existing = {str(row["name"]) for row in con.execute(f"pragma table_info({table})")}
+    for name, kind in columns.items():
+        if name not in existing:
+            con.execute(f"alter table {table} add column {name} {kind}")
+
+
+def backfill_window_apr(con: sqlite3.Connection, table: str) -> None:
+    end_expr = """
+    case
+      when length("end") = 10 and substr("end", 5, 1) = '-' and substr("end", 8, 1) = '-'
+      then datetime("end", '+1 day')
+      else "end"
+    end
+    """
+    days_expr = f"(julianday({end_expr}) - julianday(start))"
+    seconds_expr = f"({days_expr} * 86400.0)"
+    con.execute(
+        f"""
+        update {table}
+        set active_duration_seconds = duration_seconds
+        where active_duration_seconds is null
+          and duration_seconds is not null
+        """
+    )
+    con.execute(
+        f"""
+        update {table}
+        set duration_seconds = round({seconds_expr}, 3),
+            apr_basis = 'window',
+            apr_pct = case
+              when net_profit_pct is null then null
+              else round(net_profit_pct * 31536000.0 / {seconds_expr}, 8)
+            end
+        where start is not null
+          and "end" is not null
+          and coalesce(apr_basis, '') <> 'window'
+          and {days_expr} > 0
+        """
+    )
+
+
+def backfill_config_dimensions(con: sqlite3.Connection, table: str) -> None:
+    key_columns = ["sweep_id", "run_no"]
+    if table == "sweeprun_executor_result":
+        key_columns.append("executor_index")
+    rows = con.execute(
+        f"""
+        select {", ".join(key_columns)},
+               symbol, start, "end", opp_executor, signal_kind, executor_kind, risk_kind,
+               signaler_config_json, executor_config_json, risk_config_json
+        from {table}
+        """
+    ).fetchall()
+    update_columns = [
+        "signaler_name",
+        "executor_param_name",
+        "run_name",
+        "combo_name",
+        "executor_side",
+        "entry_price",
+        "investment",
+        "risk_pct",
+        "atr_multiple",
+        "reward_r_multiple",
+        "stop_r_multiple",
+        "trail_stop",
+        "trail_r_multiple",
+        "min_notional",
+        "sigdir_atr_multiple",
+        "oppdir_atr_multiple",
+    ]
+    for row in rows:
+        config = {
+            "symbol": row["symbol"],
+            "start": row["start"],
+            "end": row["end"],
+            "opp_executor": bool(row["opp_executor"]),
+            "signal_kind": row["signal_kind"],
+            "executor_kind": row["executor_kind"],
+            "risk_kind": row["risk_kind"],
+            "signaler_config": parse_json_object(row["signaler_config_json"]),
+            "executor_config": parse_json_object(row["executor_config_json"]),
+            "risk_config": parse_json_object(row["risk_config_json"]),
+        }
+        dimensions = result_config_dimensions(config)
+        con.execute(
+            f"""
+            update {table}
+            set {", ".join(f"{column} = ?" for column in update_columns)}
+            where {" and ".join(f"{column} = ?" for column in key_columns)}
+            """,
+            [dimensions.get(column) for column in update_columns] + [row[column] for column in key_columns],
+        )
+
+
+def refresh_date_ranges(con: sqlite3.Connection) -> None:
+    upsert_date_ranges(con, daterange.ranges())
+
+
+def upsert_date_ranges(con: sqlite3.Connection, rows: list[daterange.DateRange] | tuple[daterange.DateRange, ...]) -> None:
+    con.executemany(
+        """
+        insert into date_range (date_range_name, start, end, description, source)
+        values (?, ?, ?, ?, ?)
+        on conflict(date_range_name) do update set
+          start = excluded.start,
+          end = excluded.end,
+          description = excluded.description,
+          source = excluded.source
+        """,
+        [(row.name, row.start, row.end, row.description, row.source) for row in rows],
+    )
+
+
+def delete_sweeprun_results(con: sqlite3.Connection, sweep_id: int, run_no: int) -> None:
+    con.execute("delete from sweeprun_executor_result where sweep_id = ? and run_no = ?", (sweep_id, run_no))
+    con.execute("delete from sweeprun_result where sweep_id = ? and run_no = ?", (sweep_id, run_no))
+
+
+def insert_sweeprun_results(con: sqlite3.Connection, spec: SweeprunSpec, result: dict[str, Any]) -> None:
+    row = con.execute(
+        "select date_range_name, date_range_start, date_range_end from sweeprun where sweep_id = ? and run_no = ?",
+        (spec.sweep_id, spec.run_no),
+    ).fetchone()
+    config = result.get("config") if isinstance(result.get("config"), dict) else sweep_config_summary(spec.config_path)
+    config_row = result_config_row(config, row)
+    stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
+    timing = result.get("timing_seconds")
+    combined = {
+        "sweep_id": spec.sweep_id,
+        "run_no": spec.run_no,
+        "run_id": spec.run_id,
+        **config_row,
+        **stats_row_for_insert(stats),
+        "timing_seconds": timing if isinstance(timing, int | float) else None,
+    }
+    insert_row(con, "sweeprun_result", combined)
+    executors = result.get("executors")
+    if not isinstance(executors, list):
+        return
+    for index, executor in enumerate(executors, start=1):
+        if not isinstance(executor, dict):
+            continue
+        executor_stats = executor.get("stats") if isinstance(executor.get("stats"), dict) else {}
+        executor_row = {
+            "sweep_id": spec.sweep_id,
+            "run_no": spec.run_no,
+            "run_id": spec.run_id,
+            "executor_index": executor.get("index") if isinstance(executor.get("index"), int) else index,
+            "executor_name": executor.get("name"),
+            "executor_title": executor.get("title") or f"Executor {index}",
+            **config_row,
+            **stats_row_for_insert(executor_stats),
+            "timing_seconds": timing if isinstance(timing, int | float) else None,
+        }
+        insert_row(con, "sweeprun_executor_result", executor_row)
+
+
+def insert_row(con: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
+    keys = list(row)
+    placeholders = ", ".join("?" for _key in keys)
+    con.execute(
+        f"insert into {table} ({', '.join(keys)}) values ({placeholders})",
+        [row[key] for key in keys],
+    )
+
+
+def result_config_row(config: dict[str, Any], sweeprun_row: sqlite3.Row | None) -> dict[str, Any]:
+    date_range_name = sweeprun_row["date_range_name"] if sweeprun_row is not None else config.get("date_range_name")
+    date_range_start = sweeprun_row["date_range_start"] if sweeprun_row is not None else config.get("start")
+    date_range_end = sweeprun_row["date_range_end"] if sweeprun_row is not None else config.get("end")
+    dimensions = result_config_dimensions(config)
+    return {
+        "date_range_name": date_range_name,
+        "date_range_start": date_range_start,
+        "date_range_end": date_range_end,
+        "symbol": config.get("symbol"),
+        "start": config.get("start"),
+        "end": config.get("end"),
+        "opp_executor": 1 if config.get("opp_executor") else 0,
+        "signal_kind": config.get("signal_kind"),
+        "executor_kind": config.get("executor_kind"),
+        "risk_kind": config.get("risk_kind"),
+        **dimensions,
+        "signaler_config_json": json_config(config.get("signaler_config")),
+        "executor_config_json": json_config(config.get("executor_config")),
+        "risk_config_json": json_config(config.get("risk_config")),
+    }
+
+
+def result_config_dimensions(config: dict[str, Any]) -> dict[str, Any]:
+    signaler_config = config.get("signaler_config") if isinstance(config.get("signaler_config"), dict) else {}
+    executor_config = config.get("executor_config") if isinstance(config.get("executor_config"), dict) else {}
+    executor_kind = str(config.get("executor_kind") or executor_config.get("executor_kind") or "")
+    executor_params = executor_params_for_kind(executor_kind, executor_config)
+    signaler_name = signaler_display_name(signaler_config)
+    executor_param_name = executor_display_name(executor_kind, executor_params)
+    run_name = run_display_name(executor_param_name, signaler_name)
+    return {
+        "signaler_name": signaler_name,
+        "executor_param_name": executor_param_name,
+        "run_name": run_name,
+        "combo_name": run_name,
+        "executor_side": text_value(executor_params.get("side")),
+        "entry_price": number_value(executor_params.get("entry_price")),
+        "investment": number_value(executor_params.get("investment")),
+        "risk_pct": number_value(executor_params.get("risk_pct")),
+        "atr_multiple": number_value(executor_params.get("atr_multiple")),
+        "reward_r_multiple": number_value(executor_params.get("reward_r_multiple")),
+        "stop_r_multiple": number_value(executor_params.get("stop_r_multiple")),
+        "trail_stop": bool_int(executor_params.get("trail_stop")),
+        "trail_r_multiple": number_value(executor_params.get("trail_r_multiple")),
+        "min_notional": number_value(executor_params.get("min_notional")),
+        "sigdir_atr_multiple": number_value(executor_params.get("sigdir_atr_multiple")),
+        "oppdir_atr_multiple": number_value(executor_params.get("oppdir_atr_multiple")),
+    }
+
+
+def executor_params_for_kind(executor_kind: str, executor_config: dict[str, Any]) -> dict[str, Any]:
+    family = executor_family(executor_kind)
+    if family == "tradebot":
+        params = executor_config.get("tradebot")
+    elif family == "pbot":
+        params = executor_config.get("pbot")
+    elif family == "pyramidbot":
+        params = executor_config.get("pyramidbot")
+    elif family == "grid":
+        params = executor_config.get("grid")
+    else:
+        params = None
+    return params if isinstance(params, dict) else {}
+
+
+def signaler_display_name(signaler_config: dict[str, Any]) -> str | None:
+    signal_kind = str(signaler_config.get("signal_kind") or "")
+    if signal_kind == "emacross":
+        params = signaler_config.get("emacross") if isinstance(signaler_config.get("emacross"), dict) else {}
+        fast = params.get("ema_fast")
+        slow = params.get("ema_slow")
+        regime = params.get("ema_regime")
+        parts: list[str] = []
+        if fast is not None and slow is not None:
+            parts.append(f"EMA Cross {fmt_label_number(fast)}/{fmt_label_number(slow)}")
+        else:
+            parts.append("EMA Cross")
+        if regime is not None:
+            parts.append(f"Regime: EMA {fmt_label_number(regime)}")
+        return " ".join(parts)
+    return signal_kind or None
+
+
+def executor_display_name(executor_kind: str, executor_params: dict[str, Any]) -> str | None:
+    parts: list[str] = []
+    atr = executor_params.get("atr_multiple")
+    if atr is not None:
+        parts.append(f"ATR {fmt_decimal_label(atr)}")
+    if executor_kind == "trailing-tradebot":
+        parts.append(f"TSL {fmt_label_number(executor_params.get('trail_r_multiple') or 1)}R")
+    elif executor_kind in {"tradebot", "simtradebot"} and executor_params.get("reward_r_multiple") is not None:
+        parts.append(f"RR 1:{fmt_label_number(executor_params.get('reward_r_multiple'))}")
+    elif executor_family(executor_kind) == "pbot" and executor_params.get("trail_r_multiple") is not None:
+        parts.append(f"Trail {fmt_label_number(executor_params.get('trail_r_multiple'))}R")
+    elif executor_family(executor_kind) == "pyramidbot" and executor_params.get("trail_r_multiple") is not None:
+        parts.append(f"Pyramid Trail {fmt_label_number(executor_params.get('trail_r_multiple'))}R")
+    elif executor_family(executor_kind) == "grid":
+        sigdir_atr = executor_params.get("sigdir_atr_multiple")
+        oppdir_atr = executor_params.get("oppdir_atr_multiple")
+        if sigdir_atr is not None and oppdir_atr is not None:
+            parts.append(f"ATR Bounds {fmt_decimal_label(sigdir_atr)}/{fmt_decimal_label(oppdir_atr)}")
+        else:
+            parts.append("Grid")
+    return " ".join(parts) if parts else (executor_kind or None)
+
+
+def run_display_name(executor_name: str | None, signaler_name: str | None) -> str | None:
+    parts = [part for part in (executor_name, signaler_name) if part]
+    return " | ".join(parts) if parts else None
+
+
+def number_value(value: Any) -> float | None:
+    if isinstance(value, int | float):
+        return float(value)
+    return None
+
+
+def text_value(value: Any) -> str | None:
+    return str(value) if isinstance(value, str) and value else None
+
+
+def bool_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return 1 if value else 0
+    return None
+
+
+def fmt_label_number(value: Any) -> str:
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else f"{value:g}"
+    return str(value)
+
+
+def fmt_decimal_label(value: Any) -> str:
+    if isinstance(value, int):
+        return f"{value:.1f}"
+    if isinstance(value, float):
+        return f"{value:.1f}" if value.is_integer() else f"{value:g}"
+    return str(value)
+
+
+def stats_row_for_insert(stats: dict[str, Any]) -> dict[str, Any]:
+    return {column: stats.get(source) for column, _kind, source in STAT_RESULT_COLUMNS}
+
+
+def json_config(value: Any) -> str:
+    if isinstance(value, dict):
+        return json_compact(value)
+    return "{}"
 
 
 def load_sweep_file(path: Path) -> dict[str, Any]:
@@ -452,6 +1038,9 @@ def sweeprun_summary(row: dict[str, Any], executor: int | None) -> dict[str, Any
     }
     output.update(config)
     for key in (
+        "duration_seconds",
+        "active_duration_seconds",
+        "apr_basis",
         "botruns",
         "wins",
         "losses",
@@ -526,10 +1115,10 @@ def sweep_config_summary(path: Path) -> dict[str, Any]:
     general = raw.get("general") if isinstance(raw.get("general"), dict) else {}
     signaler = raw.get("signaler") if isinstance(raw.get("signaler"), dict) else {}
     executor = raw.get("executor") if isinstance(raw.get("executor"), dict) else {}
+    risk = raw.get("risk") if isinstance(raw.get("risk"), dict) else {}
     signal_kind = str(signaler.get("signal_kind") or "")
     executor_kind = str(executor.get("executor_kind") or "")
-    signal_params = signaler.get(signal_kind) if isinstance(signaler.get(signal_kind), dict) else {}
-    executor_params = executor.get(executor_kind) if isinstance(executor.get(executor_kind), dict) else {}
+    risk_kind = str(risk.get("risk_kind") or "")
     output: dict[str, Any] = {
         "symbol": general.get("symbol"),
         "start": general.get("start"),
@@ -537,23 +1126,11 @@ def sweep_config_summary(path: Path) -> dict[str, Any]:
         "opp_executor": bool(general.get("opp_executor", False)),
         "signal_kind": signal_kind or None,
         "executor_kind": executor_kind or None,
+        "risk_kind": risk_kind or None,
+        "signaler_config": signaler,
+        "executor_config": executor,
+        "risk_config": risk,
     }
-    for key in ("ema_fast", "ema_slow", "interval_signal", "ema_regime", "interval_regime"):
-        output[key] = signal_params.get(key)
-    for key in (
-        "side",
-        "investment",
-        "sigdir_pct",
-        "oppdir_pct",
-        "levels",
-        "reserve_pct",
-        "risk_pct",
-        "stop_loss_pct",
-        "add_r_multiples",
-        "add_size_multipliers",
-        "trail_r_multiple",
-    ):
-        output[key] = executor_params.get(key)
     return output
 
 
@@ -584,32 +1161,47 @@ def expand_sweep(sweep_id: int, raw: dict[str, Any], root: Path) -> list[Generat
     rows: list[GeneratedSweeprun] = []
     for run_no, (date_range, combo) in enumerate(product(ranges, product(*[values for _, values in parameters]) if parameters else [()]), start=1):
         config = deepcopy(base)
-        config["general"]["start"] = date_range["start"]
-        config["general"]["end"] = date_range["end"]
+        config["general"]["start"] = date_range.start
+        config["general"]["end"] = date_range.end
         for (path, _values), value in zip(parameters, combo, strict=True):
             set_path(config, path, value)
         validate_params(config)
+        validate_executor_params(config)
         run_id = f"sr_{sweep_id}_{run_no}"
         run_dir = root / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
         config_path = run_dir / f"{run_id}.config.toml"
         config_path.write_text(toml_dumps(config), encoding="utf-8")
-        rows.append(GeneratedSweeprun(SweeprunSpec(sweep_id, run_no, run_id, config_path, run_dir, run_dir / f"{run_id}.db"), config))
+        rows.append(GeneratedSweeprun(SweeprunSpec(sweep_id, run_no, run_id, config_path, run_dir, run_dir / f"{run_id}.db"), config, date_range))
     return rows
 
 
-def date_ranges(base: dict[str, Any], sweep: dict[str, Any]) -> list[dict[str, str]]:
+def date_ranges(base: dict[str, Any], sweep: dict[str, Any]) -> list[daterange.DateRange]:
     rows = sweep.get("date_ranges")
     if rows is None:
         general = base["general"]
-        return [{"start": str(general["start"]), "end": str(general["end"])}]
+        start = str(general["start"])
+        end = str(general["end"])
+        daterange.validate_date(start, end)
+        return [daterange.DateRange(f"ADHOC-{start}-{end}", start, end, "Ad hoc range from [general]", "adhoc")]
     if not isinstance(rows, list) or not rows:
         raise RuntimeError("[[sweep.date_ranges]] must not be empty")
     output = []
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("start"), str) or not isinstance(row.get("end"), str):
-            raise RuntimeError("each [[sweep.date_ranges]] row needs start and end")
-        output.append({"start": row["start"], "end": row["end"]})
+        if not isinstance(row, dict):
+            raise RuntimeError("[[sweep.date_ranges]] rows must be tables")
+        name = row.get("name")
+        start = row.get("start")
+        end = row.get("end")
+        if isinstance(name, str) and name.strip():
+            resolved = daterange.resolve(name)
+            output.append(resolved)
+            continue
+        if not isinstance(start, str) or not isinstance(end, str):
+            raise RuntimeError("each [[sweep.date_ranges]] row needs name or start/end")
+        daterange.validate_date(start, end)
+        label = str(row.get("label") or row.get("date_range_name") or f"ADHOC-{start}-{end}")
+        output.append(daterange.DateRange(daterange.normalize(label), start, end, "Ad hoc sweep range", "adhoc"))
     return output
 
 

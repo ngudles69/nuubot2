@@ -7,13 +7,19 @@ from nuubot.signalers.emacross.emacross import build_emacross_rows as standard_e
 from nuubot.signalers.emacross.emacross import check as standard_emacross_check
 
 from ..chart_items import bucket_index, chart_time, line_item, marker_item
-from ..config import BotConfig, Event, child_section, require_int, require_section, require_text
+from ..config import BotConfig, ENTER_LONG, ENTER_SHORT, Event, child_section, require_int, require_section, require_text
 from ..data import load_kline_candles
 
 
 KIND = "emacross"
 HOUR_MS = 3_600_000
 HOUR_US = HOUR_MS * 1000
+SIGNAL_LIST = {ENTER_LONG, ENTER_SHORT}
+CAPABILITIES = {
+    "signal_list": SIGNAL_LIST,
+    "fields": {"atr", "action", "payload"},
+    "payload_paths": {"regime", "atr", "atr_pct", "ema_fast", "ema_slow", "ema_regime", "regimes.trend.state"},
+}
 
 
 def validate_params(raw: dict[str, Any]) -> None:
@@ -84,9 +90,42 @@ def signals(rows: tuple[dict[str, Any], ...]) -> tuple[Event, ...]:
                 signal_id=str(signal["signal_id"]),
                 crossover_bar_ts=int(row["open_time_us"]) // 1000,
                 signal_bar_ts=signal_ts,
+                atr=float(signal.get("atr_regime") or 0.0),
+                action=ENTER_LONG if str(signal["side"]) == "long" else ENTER_SHORT,
+                payload=signal_payload(row, signal),
             )
         )
     return tuple(output)
+
+
+def signal_payload(row: dict[str, Any], signal: dict[str, Any]) -> dict[str, Any]:
+    close = float(row.get("close") or 0.0)
+    ema_regime = row.get("ema_regime")
+    atr = float(signal.get("atr_regime") or 0.0)
+    return {
+        "action": ENTER_LONG if str(signal["side"]) == "long" else ENTER_SHORT,
+        "regime": "bull" if ema_regime is not None and close > float(ema_regime) else "bear" if ema_regime is not None and close < float(ema_regime) else "unknown",
+        "atr": atr,
+        "atr_pct": atr / close * 100 if close else None,
+        "ema_fast": row.get("ema_fast"),
+        "ema_slow": row.get("ema_slow"),
+        "ema_regime": ema_regime,
+        "regimes": {
+            "trend": {
+                "kind": "ema_regime",
+                "state": "bull" if ema_regime is not None and close > float(ema_regime) else "bear" if ema_regime is not None and close < float(ema_regime) else "unknown",
+                "ema_regime": ema_regime,
+            },
+            "volatility": {
+                "kind": "atr_pct",
+                "atr": atr,
+                "atr_pct": atr / close * 100 if close else None,
+            },
+        },
+        "confirmation_count": 2,
+        "confirmations": ["ema_cross", "regime_filter"],
+        "tags": ["emacross", str(signal["side"])],
+    }
 
 
 def event_candles(events: tuple[Event, ...], bucket_ms: int) -> pl.DataFrame:

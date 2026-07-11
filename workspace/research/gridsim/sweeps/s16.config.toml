@@ -1,0 +1,59 @@
+[sweep]
+doc = """
+Sweep 16: first small pyramidbot smoke/result check.
+Runs the new experimental ATR-based pyramidbot over one 3-month BTCUSDT
+window only, using the fixed EMA Cross 7/21 Regime EMA 200 signaler.
+This is intentionally small and fast: validate the executor path and get a
+first result before widening parameters or date ranges.
+"""
+
+[[sweep.date_ranges]]
+name = "2021-Q1-BTC-VOLATILE-BULL"
+
+[general]
+name = "btc q1 2021 ema pyramidbot smoke"
+symbol = "BTCUSDT"
+start = "2021-01-01"
+end = "2021-03-31"
+opp_executor = false
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 7
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[risk]
+risk_kind = "research"
+
+[executor]
+executor_kind = "pyramidbot"
+
+[executor.pyramidbot]
+side = "long"
+entry_price = 100
+investment = 2000
+risk_pct = 0.25
+atr_multiple = 1
+add_r_multiples = [1, 2, 3]
+add_size_multipliers = [1, 1, 1]
+lock_r_multiple = 0
+trail_r_multiple = 0.5
+min_notional = 10
+
+[data]
+source = "nautilus_quotes"
+data_root = "/home/pc/workspace/data"
+timeframe = "1m"
+
+[account]
+name = "research"
+starting_equity = 10000
+leverage = 1
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+slippage_pct = 0.03

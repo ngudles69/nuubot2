@@ -10,7 +10,9 @@ from statistics import mean, pstdev
 from .account_series import account_series
 from .chart import chart_display, chart_payload
 from .chart_items import chart_time
-from .config import executor_entry_price, executor_investment, require_grid_config, require_pbot_config
+from .config import executor_entry_price, executor_investment, require_grid_config, require_pbot_config, require_pyramidbot_config, require_tradebot_config
+from .data import parse_date_us, parse_end_us
+from .executor_registry import executor_family, runtime_executor_family
 from .metrics import duration_seconds, net_profit_pct, rounded, simple_apr_pct
 from .runner import ExecutorRuntime, RunOutput
 
@@ -73,14 +75,18 @@ def write_result(
 
 def stats_row(output: RunOutput) -> dict[str, object]:
     positions, orders, fills = output_rows(output)
+    botruns = botrun_rows(output)
+    apr_seconds, apr_basis = apr_duration(output)
     return stats_from_rows(
         "combined",
         positions,
         orders,
         fills,
-        botrun_rows(output),
+        botruns,
         output.config.account.starting_equity,
         combined_equity_values(output),
+        apr_duration_seconds=apr_seconds,
+        apr_basis=apr_basis,
     )
 
 
@@ -94,6 +100,9 @@ def signal_row(event: object) -> dict[str, object]:
         "ask": float(getattr(event, "ask", 0.0)),
         "crossover_bar_ts": int(getattr(event, "crossover_bar_ts", 0)),
         "signal_bar_ts": int(getattr(event, "signal_bar_ts", 0)),
+        "atr": float(getattr(event, "atr", 0.0)),
+        "action": getattr(event, "action", ""),
+        "payload": getattr(event, "payload", {}),
     }
 
 
@@ -118,14 +127,18 @@ def executor_event_rows(output: RunOutput) -> list[dict[str, object]]:
 
 def executor_stats(output: RunOutput, executor: ExecutorRuntime) -> dict[str, object]:
     positions, orders, fills = executor_rows(executor)
+    botruns = lifecycle_botruns(executor, executor_investment(output.config))
+    apr_seconds, apr_basis = apr_duration(output)
     return stats_from_rows(
         executor.title,
         positions,
         orders,
         fills,
-        lifecycle_botruns(executor, executor_investment(output.config)),
+        botruns,
         output.config.account.starting_equity,
         executor_equity_values(output, executor),
+        apr_duration_seconds=apr_seconds,
+        apr_basis=apr_basis,
     )
 
 
@@ -204,6 +217,8 @@ def stats_from_rows(
     botruns: list[dict[str, object]],
     starting_equity: float,
     equity_values: list[float] | None = None,
+    apr_duration_seconds: float | None = None,
+    apr_basis: str = "botrun",
 ) -> dict[str, object]:
     closed = [position for position in positions if position.status == "closed"]
     pnls = [float(row["pnl"]) for row in botruns]
@@ -212,12 +227,19 @@ def stats_from_rows(
     flats = [value for value in pnls if value == 0]
     net = sum(pnls)
     net_pct = net_profit_pct(net, starting_equity)
-    seconds = botruns_duration_seconds(botruns)
+    active_seconds = botruns_duration_seconds(botruns)
+    seconds = float(apr_duration_seconds) if apr_duration_seconds is not None else active_seconds
+    basis = apr_basis if apr_duration_seconds is not None else "botrun"
     fees = sum(fill.fee for fill in fills)
     botrun_drawdown = drawdown_stats(pnls, starting_equity)
     drawdown = equity_drawdown_stats(equity_values or [], starting_equity) if equity_values else botrun_drawdown
+    long_stats = side_stats(botruns, "long")
+    short_stats = side_stats(botruns, "short")
     return {
         "bot": bot,
+        "duration_seconds": round(seconds, 3),
+        "active_duration_seconds": round(active_seconds, 3),
+        "apr_basis": basis,
         "botruns": len(botruns),
         "positions": len(positions),
         "closed_positions": len(closed),
@@ -227,6 +249,8 @@ def stats_from_rows(
         "wins": len(wins),
         "losses": len(losses),
         "flats": len(flats),
+        "win_pct": pct(len(wins), len(botruns)),
+        "loss_pct": pct(len(losses), len(botruns)),
         "net_pnl": round(net, 8),
         "net_profit_pct": rounded(net_pct),
         "apr_pct": rounded(simple_apr_pct(net_pct, seconds)),
@@ -235,16 +259,45 @@ def stats_from_rows(
         "expected_value": round(mean(pnls), 8) if pnls else None,
         "profit_factor": ratio(sum(wins), abs(sum(losses))),
         "payoff_ratio": ratio(mean(wins) if wins else 0, abs(mean(losses)) if losses else 0),
+        "sharpe_ratio": simple_sharpe(pnls),
+        "average_win_size": mean(wins) if wins else None,
+        "largest_win_size": max(wins) if wins else None,
+        "smallest_win_size": min(wins) if wins else None,
+        "longest_win_streak": streak(pnls, True),
+        "average_loss_size": mean(losses) if losses else None,
+        "largest_loss_size": min(losses) if losses else None,
+        "smallest_loss_size": max(losses) if losses else None,
+        "longest_loss_streak": streak(pnls, False),
         "max_drawdown_source": "equity_series" if equity_values else "botrun_sequence",
         "max_drawdown": rounded(drawdown["max"]),
         "max_drawdown_pct": rounded(drawdown["max_pct"]),
         "total_drawdown": rounded(drawdown["total"]),
         "average_drawdown": rounded(drawdown["average"]),
         "longest_drawdown": drawdown["longest"],
+        "recovery_factor": ratio(net, float(drawdown["max"] or 0)),
         "botrun_max_drawdown": rounded(botrun_drawdown["max"]),
         "botrun_max_drawdown_pct": rounded(botrun_drawdown["max_pct"]),
         "fees": round(fees, 8),
         "ending_equity": round(starting_equity + net, 8),
+        **{f"long_{key}": value for key, value in long_stats.items()},
+        **{f"short_{key}": value for key, value in short_stats.items()},
+    }
+
+
+def side_stats(botruns: list[dict[str, object]], side: str) -> dict[str, object]:
+    selected = [row for row in botruns if row.get("side") == side]
+    pnls = [float(row["pnl"]) for row in selected]
+    wins = [value for value in pnls if value > 0]
+    losses = [value for value in pnls if value < 0]
+    drawdown = drawdown_stats(pnls, 0.0) if selected else {"max": None}
+    return {
+        "botruns": len(selected),
+        "win_pct": pct(len(wins), len(selected)),
+        "net_pnl": round(sum(pnls), 8) if selected else None,
+        "average_profit": mean(pnls) if pnls else None,
+        "max_dd": rounded(drawdown["max"]),
+        "profit_factor": ratio(sum(wins), abs(sum(losses))),
+        "sharpe_ratio": simple_sharpe(pnls),
     }
 
 
@@ -272,16 +325,42 @@ def executor_equity_values(output: RunOutput, executor: ExecutorRuntime) -> list
 def equity_quote_rows(output: RunOutput) -> list[dict[str, object]]:
     rows = []
     for quote in sorted((event for event in output.config.events if event.kind == "quote"), key=lambda event: event.ts):
-        rows.append({"ts": quote.ts, "close": round((quote.bid + quote.ask) / 2, 8)})
+        rows.append({"ts": quote.ts, "bid": quote.bid, "ask": quote.ask, "close": round((quote.bid + quote.ask) / 2, 8)})
     return rows
+
+
+def apr_duration(output: RunOutput) -> tuple[float | None, str]:
+    seconds = window_duration_seconds(output)
+    return (seconds, "window") if seconds is not None else (None, "botrun")
+
+
+def window_duration_seconds(output: RunOutput) -> float | None:
+    try:
+        start_us = parse_date_us(output.config.start)
+        end_us = parse_end_us(output.config.end)
+    except ValueError:
+        return None
+    seconds = (end_us - start_us) / 1_000_000
+    return seconds if seconds > 0 else None
 
 
 def botruns_duration_seconds(botruns: list[dict[str, object]]) -> float:
     if not botruns:
         return 0.0
-    starts = [int(row["ts_start"]) for row in botruns]
-    stops = [int(row["ts_stop"]) for row in botruns]
-    return duration_seconds(min(starts), max(stops))
+    intervals = sorted(
+        (int(row["ts_start"]), int(row["ts_stop"]))
+        for row in botruns
+        if int(row["ts_stop"]) > int(row["ts_start"])
+    )
+    if not intervals:
+        return 0.0
+    merged: list[list[int]] = []
+    for start, stop in intervals:
+        if not merged or start > merged[-1][1]:
+            merged.append([start, stop])
+        else:
+            merged[-1][1] = max(merged[-1][1], stop)
+    return sum(duration_seconds(start, stop) for start, stop in merged)
 
 
 def report_id(run_id: str) -> str:
@@ -314,11 +393,10 @@ def report_title(run_id: str, output: RunOutput) -> str:
 
 
 def duration_label(output: RunOutput) -> str:
-    try:
-        start = datetime.fromisoformat(output.config.start)
-        end = datetime.fromisoformat(output.config.end)
-        seconds = max(0, int((end - start).total_seconds()))
-    except ValueError:
+    window_seconds = window_duration_seconds(output)
+    if window_seconds is not None:
+        seconds = max(0, int(window_seconds))
+    else:
         quotes = [event.ts for event in output.config.events if event.kind == "quote"]
         seconds = max(quotes) - min(quotes) if quotes else 0
     days, rem = divmod(seconds, 86400)
@@ -473,6 +551,7 @@ def drawdown_stats(values: list[float], starting_equity: float) -> dict[str, obj
     equity = starting_equity
     peak = starting_equity
     drawdowns: list[float] = []
+    drawdown_pcts: list[float] = []
     longest = current = 0
     for value in values:
         equity += value
@@ -481,13 +560,14 @@ def drawdown_stats(values: list[float], starting_equity: float) -> dict[str, obj
         if drawdown > 0:
             current += 1
             drawdowns.append(drawdown)
+            drawdown_pcts.append(pct(drawdown, peak) or 0.0)
         else:
             current = 0
         longest = max(longest, current)
     max_drawdown = max(drawdowns) if drawdowns else 0.0
     return {
         "max": max_drawdown,
-        "max_pct": pct(max_drawdown, peak),
+        "max_pct": max(drawdown_pcts) if drawdown_pcts else 0.0,
         "total": sum(drawdowns),
         "average": mean(drawdowns) if drawdowns else 0.0,
         "longest": longest,
@@ -557,6 +637,46 @@ def executor_summary_sections(output: RunOutput, payload: dict[str, object]) -> 
     return "".join(summary_section(f"{executor.title} Summary", executor_summary_cards(output, executor, payload)) for executor in output.executors())
 
 
+BOTRUN_REVIEW_FIELDS = [
+    ("analysis_status", "Analysis Status"),
+    ("failure_category", "Failure Category"),
+    ("failure_subcategory", "Failure Subcategory"),
+    ("failure_reason", "Failure Reason"),
+    ("failure_description", "Failure Description"),
+    ("wrong_assumption", "Wrong Assumption"),
+    ("failure_tags_json", "Failure Tags"),
+    ("what_could_be_done", "What Could Be Done"),
+    ("suggested_action", "Suggested Action"),
+    ("review_confidence", "Review Confidence"),
+    ("reviewed_at", "Reviewed At"),
+    ("reviewed_by", "Reviewed By"),
+]
+
+
+def botrun_review_table(payload: dict[str, object]) -> str:
+    annotation = payload.get("botrun_annotation")
+    if not isinstance(annotation, dict):
+        return ""
+    body = "".join(
+        "<tr>"
+        + cell(label, cls="text")
+        + cell(botrun_review_value(annotation.get(key)), cls="text")
+        + "</tr>"
+        for key, label in BOTRUN_REVIEW_FIELDS
+    )
+    return sortable_table(
+        "botrun-review-table",
+        "Botrun Review",
+        [("Field", "text"), ("Value", "text")],
+        body,
+        "h2",
+    )
+
+
+def botrun_review_value(value: object) -> object:
+    return "" if value is None else value
+
+
 def summary_cards_for(output: RunOutput, stats: dict[str, object], botruns: list[dict[str, object]], positions: list[object], orders: list[object], fills: list[object], payload: dict[str, object]) -> str:
     pnls = [float(row["pnl"]) for row in botruns]
     wins = [value for value in pnls if value > 0]
@@ -578,8 +698,8 @@ def summary_cards_for(output: RunOutput, stats: dict[str, object], botruns: list
     cards = [
         metric_card("Info", [("Bot", stats["bot"], "text"), ("Symbol", output.config.symbol, "text"), ("Window", f"{output.config.start} -> {output.config.end}", "text"), ("Duration", duration_label(output), "text"), ("Candles", candles, "int")]),
         metric_card("Statistics", [("Botruns", int(stats["botruns"]), "int"), ("Positions", len(positions), "int"), ("Orders", len(orders), "int"), ("Fills", len(fills), "int"), ("Cancellations", len(canceled), "int")]),
-        metric_card("Performance", [("Net Profit", net, "pnl"), ("Net Profit %", stats["net_profit_pct"], "profit_pct"), ("APR", stats["apr_pct"], "profit_pct"), ("Gross Profit", gross_profit, "pnl"), ("Gross Loss", gross_loss, "pnl"), ("Expected Value", stats["expected_value"], "pnl"), ("Profit Factor", stats["profit_factor"], "num"), ("Sharpe Ratio", simple_sharpe(pnls), "num"), ("Recovery Factor", ratio(net, float(drawdown["max"] or 0)), "num")]),
-        metric_card("Win/Loss", [("Win %", pct(len(wins), len(botruns)), "good_pct"), ("Loss %", pct(len(losses), len(botruns)), "bad_pct"), ("Wins", len(wins), "int"), ("Losses", len(losses), "int"), ("Flats", len(flats), "int"), ("APR", stats["apr_pct"], "profit_pct"), ("Payoff Ratio", stats["payoff_ratio"], "num")]),
+        metric_card("Performance", [("Net Profit", net, "pnl"), ("Net Profit %", stats["net_profit_pct"], "profit_pct"), ("APR %", stats["apr_pct"], "profit_pct"), ("Gross Profit", gross_profit, "pnl"), ("Gross Loss", gross_loss, "pnl"), ("Expected Value", stats["expected_value"], "pnl"), ("Profit Factor", stats["profit_factor"], "num"), ("Sharpe Ratio", simple_sharpe(pnls), "num"), ("Recovery Factor", ratio(net, float(drawdown["max"] or 0)), "num")]),
+        metric_card("Win/Loss", [("Win %", pct(len(wins), len(botruns)), "good_pct"), ("Loss %", pct(len(losses), len(botruns)), "bad_pct"), ("Wins", len(wins), "int"), ("Losses", len(losses), "int"), ("Flats", len(flats), "int"), ("APR %", stats["apr_pct"], "profit_pct"), ("Payoff Ratio", stats["payoff_ratio"], "num")]),
         metric_card("Wins", [("Wins", len(wins), "int"), ("Net Profit", gross_profit, "pnl"), ("Average Win Size", mean(wins) if wins else None, "pnl"), ("Largest Win Size", max(wins) if wins else None, "pnl"), ("Smallest Win Size", min(wins) if wins else None, "pnl"), ("Longest Win Streak", streak(pnls, True), "int")]),
         metric_card("Losses", [("Losses", len(losses), "int"), ("Net Loss", gross_loss, "pnl"), ("Average Loss Size", mean(losses) if losses else None, "pnl"), ("Largest Loss Size", min(losses) if losses else None, "pnl"), ("Smallest Loss Size", max(losses) if losses else None, "pnl"), ("Longest Loss Streak", streak(pnls, False), "int")]),
         metric_card("Long", side_summary(botruns, "long")),
@@ -594,7 +714,8 @@ def config_table(output: RunOutput, toggle_target: str = "", plan: object | None
     plan = plan or output.plan
     risk, signaler, executor = report_labels(output)
     rows = common_config_rows(output, plan, risk, signaler, executor)
-    if output.config.raw["executor"]["executor_kind"] == "pbot":
+    family = executor_family(str(output.config.raw["executor"]["executor_kind"]))
+    if family == "pbot":
         cfg = require_pbot_config(output.config)
         rows.extend(
             [
@@ -605,6 +726,37 @@ def config_table(output: RunOutput, toggle_target: str = "", plan: object | None
                 ("Add R Multiples", ", ".join(fmt(value) for value in cfg.add_r_multiples)),
                 ("Add Size Multipliers", ", ".join(fmt(value) for value in cfg.add_size_multipliers)),
                 ("Trail R Multiple", fmt(cfg.trail_r_multiple)),
+            ]
+        )
+    elif family == "pyramidbot":
+        cfg = require_pyramidbot_config(output.config)
+        rows.extend(
+            [
+                ("Entry Price", fmt(cfg.entry_price)),
+                ("Investment", fmt(cfg.investment)),
+                ("Risk %", fmt(cfg.risk_pct)),
+                ("ATR Multiple", fmt(cfg.atr_multiple)),
+                ("Add R Multiples", ", ".join(fmt(value) for value in cfg.add_r_multiples)),
+                ("Add Size Multipliers", ", ".join(fmt(value) for value in cfg.add_size_multipliers)),
+                ("Lock R Multiple", fmt(cfg.lock_r_multiple)),
+                ("Trail R Multiple", fmt(cfg.trail_r_multiple)),
+                ("Required Payload Paths", ", ".join(cfg.required_payload_paths) if cfg.required_payload_paths else "none"),
+            ]
+        )
+    elif family == "tradebot":
+        cfg = require_tradebot_config(output.config)
+        raw_kind = str(output.config.raw["executor"]["executor_kind"])
+        fixed_target = raw_kind != "trailing-tradebot"
+        rows.extend(
+            [
+                ("Entry Price", fmt(cfg.entry_price)),
+                ("Investment", fmt(cfg.investment)),
+                ("Risk %", fmt(cfg.risk_pct)),
+                ("ATR Multiple", fmt(cfg.atr_multiple)),
+                ("Reward R Multiple", fmt(cfg.reward_r_multiple) if fixed_target else "na"),
+                ("Stop R Multiple", fmt(cfg.stop_r_multiple)),
+                ("Trail Stop", str(True if raw_kind == "trailing-tradebot" else cfg.trail_stop).lower()),
+                ("Trail R Multiple", fmt(1 if raw_kind == "trailing-tradebot" else cfg.trail_r_multiple)),
             ]
         )
     else:
@@ -622,6 +774,13 @@ def config_table(output: RunOutput, toggle_target: str = "", plan: object | None
                 ("Per Level Notional", fmt(plan.per_level_notional)),
             ]
         )
+        if grid.sigdir_atr_multiple > 0 or grid.oppdir_atr_multiple > 0:
+            rows.extend(
+                [
+                    ("Signal Direction ATR Multiple", fmt(grid.sigdir_atr_multiple)),
+                    ("Opposite Direction ATR Multiple", fmt(grid.oppdir_atr_multiple)),
+                ]
+            )
     rows.extend(
         [
             ("Maker Fee %", fmt(account.maker_fee_pct)),
@@ -759,6 +918,75 @@ def pbot_level_table(output: RunOutput, toggle_target: str = "", plan: object | 
     )
 
 
+def tradebot_level_table(output: RunOutput, toggle_target: str = "", plan: object | None = None) -> str:
+    cfg = require_tradebot_config(output.config)
+    raw_kind = str(output.config.raw["executor"]["executor_kind"])
+    rows = [
+        "<tr>"
+        + cell("Stop", cls="text")
+        + cell(f"{fmt(cfg.stop_r_multiple)}R", cls="text")
+        + cell("Exit loss", cls="text")
+        + "</tr>",
+    ]
+    if raw_kind == "trailing-tradebot":
+        rows.append(
+            "<tr>"
+            + cell("Trailing Stop", cls="text")
+            + cell("1R", cls="text")
+            + cell("Exit when the trailing stop is reached", cls="text")
+            + "</tr>"
+        )
+    else:
+        rows.append(
+            "<tr>"
+            + cell("Target", cls="text")
+            + cell(f"{fmt(cfg.reward_r_multiple)}R", cls="text")
+            + cell("Exit profit", cls="text")
+            + "</tr>"
+        )
+    return sortable_table(
+        f"{toggle_target}-table" if toggle_target else "tradebot-levels-table",
+        "Tradebot Levels",
+        [("Level", "text"), ("Distance", "text"), ("Rule", "text")],
+        "".join(rows),
+        toggle_target=toggle_target,
+    )
+
+
+def pyramidbot_level_table(output: RunOutput, toggle_target: str = "", plan: object | None = None) -> str:
+    plan = plan or output.plan
+    cfg = require_pyramidbot_config(output.config)
+    rows = []
+    entry = executor_entry_price(output.config)
+    one_r = entry * cfg.atr_multiple
+    stop = entry - one_r if getattr(plan, "side", cfg.side) == "long" else entry + one_r
+    rows.append(
+        "<tr>"
+        + cell("Initial Stop", cls="text")
+        + cell(f"{fmt(cfg.atr_multiple)} ATR", cls="text")
+        + num_cell(stop)
+        + cell("Pre-add invalidation", cls="text")
+        + "</tr>"
+    )
+    for index, multiple in enumerate(cfg.add_r_multiples, start=1):
+        price = entry + one_r * multiple if getattr(plan, "side", cfg.side) == "long" else entry - one_r * multiple
+        rows.append(
+            "<tr>"
+            + cell(f"Add {index}", cls="text")
+            + cell(f"{fmt(multiple)}R", cls="text")
+            + num_cell(price)
+            + cell(f"Size {fmt(cfg.add_size_multipliers[index - 1])}x initial; stop locks {fmt(cfg.lock_r_multiple)}R plus trailing rule", cls="text")
+            + "</tr>"
+        )
+    return sortable_table(
+        f"{toggle_target}-table" if toggle_target else "pyramidbot-levels-table",
+        "Pyramidbot Levels",
+        [("Level", "text"), ("Distance", "text"), ("Modeled Price", "num"), ("Rule", "text")],
+        "".join(rows),
+        toggle_target=toggle_target,
+    )
+
+
 def executor_starting_price(events: list[dict[str, object]]) -> object:
     start = next((event for event in events if event.get("kind") == "executor_start"), None)
     return start.get("entry") if start else "na"
@@ -813,13 +1041,14 @@ def positions_table(output: RunOutput, toggle_target: str = "", ledger: object |
             + cell(position.status, cls="center")
             + cell(position.opened_at or "", cls="num")
             + cell(position.closed_at or "", cls="num")
+            + cell(getattr(position, "trade_failure_reason", ""), cls="text")
             + "</tr>"
         )
-        rows.append(detail_row(target, 9, orders_table(ledger, orders, target)))
+        rows.append(detail_row(target, 10, orders_table(ledger, orders, target)))
     return sortable_table(
         f"{toggle_target}-table" if toggle_target else "positions-table",
         "Positions",
-        [("", "chev"), ("Position", "text"), ("Side", "center"), ("Level", "center"), ("Qty", "num"), ("Realized PnL", "num"), ("Status", "center"), ("Opened", "num"), ("Closed", "num")],
+        [("", "chev"), ("Position", "text"), ("Side", "center"), ("Level", "center"), ("Qty", "num"), ("Realized PnL", "num"), ("Status", "center"), ("Opened", "num"), ("Closed", "num"), ("Failure Reason", "text")],
         "".join(rows),
         toggle_target=toggle_target,
     )
@@ -870,7 +1099,15 @@ def fills_table(fills: list[object], prefix: str) -> str:
 
 
 def executor_sections(output: RunOutput, executor: object, index: int) -> str:
-    level_table = pbot_level_table if executor.name == "pbot" else grid_level_table
+    family = runtime_executor_family(str(output.config.raw["executor"]["executor_kind"]), str(executor.name))
+    if family == "pbot":
+        level_table = pbot_level_table
+    elif family == "pyramidbot":
+        level_table = pyramidbot_level_table
+    elif family == "tradebot":
+        level_table = tradebot_level_table
+    else:
+        level_table = grid_level_table
     return (
         botruns_table(executor, executor_investment(output.config), f"executor-{index}-botruns")
         + config_table(output, f"executor-{index}-configuration", executor.plan)
@@ -967,6 +1204,7 @@ def report_html(output: RunOutput, payload: dict[str, object]) -> str:
   <h1>{escape(title)}</h1>
   {summary_section("Overall Summary", summary_cards(output, stats, payload))}
   {executor_summary_sections(output, payload)}
+  {botrun_review_table(payload)}
   <div id="chart-tabs" class="chart-tabs"></div>
   <div class="chart-toolbar">
     <div id="chart-readout"></div>

@@ -122,6 +122,204 @@ Durable detail pages:
 
 - [Requirements](requirements.md)
 - [Architecture](architecture.md)
+- [Botrun Analysis](botrun_analysis.md)
+- [Sweep Results DB](sweep_results_db.md)
+
+## Market-Regime Test Windows
+
+Sweep research should include both favorable trend periods and stress periods,
+so a candidate executor is not judged only on one BTC market regime. The
+current BTCUSDT quarter set for Sweep 1 uses local daily parquet data and
+covers three bull quarters plus three bad/crash quarters:
+
+- Classic bull, `2020-10-01` to `2020-12-31`: tests a clean strong trend
+  after 2020 accumulation; BTC quarterly return was about `+168.39%` with
+  about `-10.55%` max close drawdown.
+- Volatile bull, `2021-01-01` to `2021-03-31`: tests a strong but choppy bull
+  run; return about `+103.09%`, max close drawdown about `-25.17%`.
+- Modern bull, `2024-01-01` to `2024-03-31`: tests a newer ETF-era bull move;
+  return about `+68.58%`, max close drawdown about `-15.72%`.
+- Crash quarter, `2021-04-01` to `2021-06-30`: tests the classic 2021 crash;
+  return about `-40.34%`, max close drawdown about `-50.32%`.
+- Black swan bear, `2022-04-01` to `2022-06-30`: tests severe 2022
+  deleveraging/contagion conditions; return about `-56.18%`, max close
+  drawdown about `-59.27%`.
+- Recent bear, `2025-10-01` to `2025-12-31`: tests a newer bearish quarter;
+  return about `-23.15%`, max close drawdown about `-32.02%`.
+
+Use this set to test whether a strategy only works in clean bull conditions,
+survives crash/death regimes, and remains usable in newer market structure.
+
+Named date ranges are owned by `research/gridsim/daterange.py`. Sweep configs
+should reference range names instead of repeating start/end dates when the
+window is reusable. The sweep DB stores `date_range_name`, `date_range_start`,
+and `date_range_end` as first-class dimensions in `sweeprun_result` and
+`sweeprun_executor_result`, while variable strategy sections are kept in
+`signaler_config_json`, `executor_config_json`, and `risk_config_json`.
+Aggregations remain query-time concerns; no OLAP cube or pre-aggregated result
+tables are created.
+
+Create a new sweep when the research dimension changes, such as adding a Hurst
+exponent filter, adding a momentum filter, changing the signaler family,
+adding a regime gate, or introducing a new executor behavior. If the dimension
+already belongs to that sweep, updating the values in the existing
+`sN.config.toml` and rerunning the same sweep is acceptable. Standard
+comparison output should include both period rows and a rollup row for the same
+executor/signaler package across all periods.
+
+## Botrun Failure Analysis
+
+Focused botrun analysis is the workflow for explaining why a specific executor
+lifecycle won, lost, or failed to behave as expected. Use
+`research.gridsim.botrun_analysis` to generate a trimmed JSON/HTML report for
+one botrun plus nearby context candles. The report reuses the standard GridSim
+chart/report renderer and adds a display-only Botrun Review table when
+annotation fields are present.
+
+The run-local `botruns` table owns review annotations:
+`analysis_status`, `failure_category`, `failure_subcategory`,
+`failure_reason`, `failure_description`, `wrong_assumption`,
+`failure_tags_json`, `what_could_be_done`, `suggested_action`,
+`review_confidence`, `reviewed_at`, and `reviewed_by`. The short
+`positions.trade_failure_reason` column mirrors the botrun reason for quick
+position-table scanning; the botrun row remains the primary analysis unit.
+
+For EMA-cross research, write reviews around the failed assumption. Example:
+if a loss shows that the crossover did not produce durable trend continuation,
+record the short reason as `EMA cross failed to continue`, the broad category
+as `whipsaw_crossback` or `signal_no_followthrough`, and the wrong assumption
+as the trend-change thesis that failed. Repeated wrong assumptions should
+drive new sweeps such as momentum, Hurst/chop, regime, stop-width, or signaler
+replacement tests.
+
+## Experiment Memory
+
+GridSim research should preserve both winners and rejected ideas. Each variant
+should be tied back to its symbol, date range, market tags, signaler, executor
+kind, key params, costs, result facts, and review notes. Do not delete or hide
+failed variants merely because they performed poorly; mark them as parked or
+rejected with the observed failure mode and the condition where it failed.
+Only revisit a rejected idea when there is a new hypothesis, new data window,
+new symbol class, or a code/accounting fix that makes the previous result no
+longer comparable.
+
+Research hygiene rules:
+
+- Test across multiple periods, symbols, and market regimes before promoting a
+  variant into a baseline executor.
+- Record fees, slippage, position sizing, APR basis, drawdown basis, and
+  runtime skips so results are auditable.
+- Avoid cherry-picking one favorable window; comparisons should show period
+  rows plus combined rows.
+- Treat broad parameter searches as data-mining risk. Prefer stable regions
+  over single sharp winners.
+- Keep experimental signaler/executor pairings isolated until the evidence is
+  strong enough to bake the idea into an original executor.
+
+## Pbot Pyramid Rule
+
+Sweep 2 `pbot` uses equal-size pyramid units. After price reaches the first
+`+1R` add level, the shared basket stop must be breakeven-or-better after
+commission and slippage, so the cascade cannot turn into a losing basket under
+the simulator's modeled stop execution. After the first add, the stop trails
+by `0.5R` in the winning direction; if price reaches `+2R`, `+3R`, or further,
+the locked basket profit increases with the move.
+
+## Tradebot Baseline
+
+Sweep 3 introduces the plain `tradebot` executor: one entry, one stop, one
+target, and one exit. It uses the same EMA-cross signaler and named date ranges
+as Sweeps 1 and 2, while varying ATR-based `R` size and reward multiple. The
+initial baseline keeps trailing-stop loss disabled; after the plain R:R sweep
+is measured, TSL can be tested as a separate executor parameter family. The
+goal is to optimize this simple tradebot into the baseline executor used to
+judge more complex grid or pyramid executors.
+
+## Simulator Runner Family
+
+The original `ManualGridRunner` and executor kinds (`grid`, `pbot`,
+`tradebot`) stay as the parity baseline. Simulator-backed executors use new
+executor kinds and a new runner path:
+
+- `simgridbot` uses the grid family and reads `[executor.grid]`.
+- `simpbot` uses the pbot family and reads `[executor.pbot]`.
+- `simtradebot` uses the tradebot family and reads `[executor.tradebot]`.
+
+`research/gridsim/executor_registry.py` owns this family mapping and the
+manual-versus-sim runner routing. `research/gridsim/runner_select.py` is the
+shared dispatch point used by direct bot runs and sweepruns.
+
+The simulator is account-owned. Executors submit through `SimAccount`, which
+owns open orders, crossing, fills, cancellations, rejected orders, fees, and
+slippage. To preserve the existing report and sweep DB contract, the simulator
+writes those decisions through to the existing per-executor `Ledger`, `Order`,
+`Fill`, and `Position` objects. Report-visible balance/equity and drawdown
+remain derived by `account_series()` from the ledger fills and quote rows.
+
+Quote processing follows a no-lookahead snapshot rule: at each quote, only
+orders open before the quote phase are eligible to cross. Orders created by
+fill callbacks, such as a grid take-profit after an entry fill, wait until the
+next quote. Signal entries also preserve the existing EMA-cross no-lookahead
+contract: a signal can enter only on a quote timestamp strictly greater than
+the signal timestamp.
+
+Report drawdown/equity stats should preserve executable bid/ask quote fields
+when marking open positions. Do not collapse equity rows to midpoint-only
+values, or max drawdown and Calmar-style comparisons can understate risk.
+
+Smoke sweeps created for the simulator runner:
+
+- Sweep 8: manual grid, January 2021, Sweep 1 core settings.
+- Sweep 9: `simgridbot`, January 2021, same settings as Sweep 8.
+- Sweep 10: manual grid, Q1 2021, Sweep 1 core settings.
+- Sweep 11: `simgridbot`, Q1 2021, same settings as Sweep 10.
+- Sweep 12: `simpbot`, January 2021, Sweep 2 core settings.
+- Sweep 13: `simtradebot`, January 2021, Sweep 3 core settings.
+
+Sweeps 8-13 completed on `2026-07-10` and populated the fixed fact tables.
+The manual/sim grid pairs matched numerically on these smoke windows, with the
+primary executor name changing from `gridbot` to `simgridbot` as intended.
+
+`trailing-tradebot` is a distinct executor kind in the tradebot family. It uses
+the same `[executor.tradebot]` sizing and ATR risk fields, but disables the
+fixed target and exits only when a `1R` trailing stop is reached. The shared
+tradebot report table should show the reward multiple as `na` and show a
+Trailing Stop row instead of a Target row for this executor.
+
+First full Sweep 3 rerun completed 432/432 rows on `2026-07-09`. The best
+profit rows were ATR-based `1R` with `3R` targets during the 2021 crash
+window. In the Volatile bull window where Sweep 1 grid was weak, Sweep 2 pbot
+was the cleaner low-drawdown executor while Sweep 3 tradebot captured more
+profit only with much larger drawdown.
+
+Sweep 14 completed 120/120 rows on `2026-07-10` as the five-year
+`trailing-tradebot` validation against Sweep 6. The best trailing package was
+`EMA 7/21/200, ATR 2.0, 1R TSL`: total PnL `1938.88`, average window APR
+`3.87%`, worst DD `1230.67` (`11.66%`), profitable periods `3/5`. The existing
+Sweep 6 fixed-target tradebot package `EMA 7/21/200, ATR 1.0, RR 3.0` still
+leads on total PnL and average APR: `2055.36`, `4.11%`, worst DD `1284.58`
+(`12.60%`), profitable periods `4/5`.
+
+Latest Sweep 1 six-regime result on `2026-07-09`: evaluate the primary
+Executor 1 only. Combined results are not candidate strategy results because
+the opposite/mirror Executor 2 is research-only and materially drags aggregate
+PnL. `ema_regime = 200` dominated `100`; `11/21 + 200` had the highest total
+Executor 1 PnL, while `9/21 + 200` was the cleaner robust candidate with lower
+worst drawdown across the six windows.
+
+A short same-side cooldown after a losing lower-bound stop is a promising next
+risk rule. A post-run approximation suggests about `12h` is enough to block
+the bad immediate re-entry seen in the `11/21 + 200` Volatile bull case without
+skipping many recovery winners. This still needs a real simulator rule and
+controlled rerun before it is considered confirmed.
+
+Name the risk-owned rule `entry cooldown`: a `lower_bound` loss means the
+EMA-cross continuation entry failed, often because the market reversed or
+entered unstable chop. After that event, pause same-side entries long enough
+for the market to settle, initially about `12h`. Keep the first version scoped
+to same-side re-entry rather than blocking all signals. The executor should
+report the botrun stop reason, side, timestamp, and PnL; risk should decide
+whether the next signal is allowed to start a new executor lifecycle.
 
 Copied screenshots are temporary and live in the repo-root `ss/` folder as `ss17.jpg` through `ss26.jpg`.
 
@@ -168,13 +366,12 @@ It generated the current Q1 2025 BTCUSDT EMA-cross report with:
   and `bot_<id>.json`.
 - Performance and Win/Loss cards include precomputed Net Profit % and APR.
   Botrun rows and grid box labels include botrun-level Net Profit % and APR.
-  APR is simple annualization from elapsed duration, not compounding. Report
-  HTML and chart JS only display these precomputed values.
-
-Latest bot 8 proof stats after the APR/Net Profit % update:
-`combined_botruns=46`, `positions=644`, `orders=1702`, `fills=1288`,
-`wins=24`, `losses=22`, `net_pnl=240.79338459`,
-`net_profit_pct=2.40793385`, `apr_pct=2.41953898`.
+  Summary APR is simple annualization over the configured run window, not only
+  the active botrun span. Date-only `end` values include the whole end day,
+  matching the data loader. Botrun APR remains a botrun-duration label.
+  Summary facts store `duration_seconds`, `active_duration_seconds`, and
+  `apr_basis` so the APR basis is auditable. Report HTML and chart JS only
+  display these precomputed values.
 
 ## Integration Intent
 
@@ -192,4 +389,3 @@ Do not blindly copy:
 - generated result files;
 - SQLite runtime state;
 - local virtual environments or caches.
-

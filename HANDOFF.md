@@ -1,11 +1,26 @@
 # Handoff
 
-Last updated: 2026-07-07
+Last updated: 2026-07-10
 
 ## Focus
 
 `nuubot2` is a Nautilus proof workspace for validating backtest/runtime shape
 before deciding how to split the code into durable modules.
+
+Research-specific GridSim / `pbot` session state lives in
+`HANDOFF-RESEARCH.md`; keep this root handoff focused on the root Nautilus
+proof lane.
+
+Latest GridSim executor adversarial audit gaps are captured in
+`HANDOFF-RESEARCH.md` under "Adversarial Executor Audit Gaps". The high-risk
+items are stop-gap fill realism, bid/ask equity drawdown, tradebot
+`min_notional` sizing, pbot crossed add levels, and grid float exact-touch
+comparisons.
+
+Latest GridSim extension work is also captured in `HANDOFF-RESEARCH.md`:
+extensible signaler contracts, arbitrary extra signal/payload requirements,
+the `momregime` research signaler, and the separate experimental `pyramidbot`
+family.
 
 ## Current Status
 

@@ -1,6 +1,6 @@
 # HANDOFF-RESEARCH.md
 
-Last updated: 2026-07-09
+Last updated: 2026-07-10
 
 ## Focus
 
@@ -14,9 +14,39 @@ Last updated: 2026-07-09
 - Runtime manager DB: `workspace/research/gridsim/gridsim.db`.
 - Root command: `./gridsim.sh`.
 
+## Branch / Merge Context
+
+- Current session is on `master`, but active work is GridSim / `pbot`
+  research.
+- Keep detailed research state in this file while leaving `HANDOFF.md` focused
+  on the root Nautilus proof lane.
+- Preserve the path back into the shared codebase: keep shared changes in
+  `nuubot/**`, `scripts/**`, and durable wiki pages small, verified, and easy
+  to migrate or merge back deliberately.
+
 ## Current Capture
 
-- Status: complete for temporary capture.
+- Latest change: added an extensible signaler/executor contract and a separate
+  experimental `pyramidbot` family without changing the existing `pbot`
+  parity executor.
+  - Signalers declare `SIGNAL_LIST` plus field/payload capabilities; extras
+    are arbitrary, not a fixed enum.
+  - Executors declare required standard entry actions, fields such as `atr`,
+    and optional dotted payload paths such as `momentum.state` or
+    `regimes.hurst.state`.
+  - `momregime` is the first structured research signaler and emits entry
+    signals plus `regime_change` signals and nested `regimes.*` /
+    `momentum.*` payload.
+  - `pyramidbot`, `pyramidbot-hurst`, and `pyramidbot-momentum` are mapped as
+    variants of the new `pyramidbot` family and read `[executor.pyramidbot]`.
+  - Runtime missing requirements emit `signal_skip` rather than opening a
+    botrun.
+  - Durable docs updated in `wiki/research/gridsim/architecture.md` and
+    `wiki/research/gridsim/index.md`.
+  - Verified with `uv run python -m compileall research/gridsim tests` and
+    `uv run python -m unittest tests.test_gridsim -v` (33 tests passing).
+- Status: botrun failure-analysis extractor and review-column docs are
+  implemented and verified.
 - Captured today's context in this handoff before any durable wiki/AGENTS
   cleanup:
   - Sweep 1 quick-start facts and query;
@@ -28,6 +58,299 @@ Last updated: 2026-07-09
   - strategy principles are still temporary here; root `AGENTS.md` only has a
     routing pointer into the research workspace, and `wiki/project.md` has not
     yet been updated.
+
+## Botrun Failure Analysis
+
+- Focused botrun reports are generated with
+  `uv run python -m research.gridsim.botrun_analysis <sweeprun_id> <botrun_index>`.
+- Output lives under
+  `workspace/research/gridsim/analysis/botruns/<sweeprun_id>/`.
+- The extractor reuses the standard GridSim HTML/report renderer and trims the
+  chart payload to one botrun plus context candles.
+- Review annotations are stored on run-local `botruns` rows:
+  `analysis_status`, `failure_category`, `failure_subcategory`,
+  `failure_reason`, `failure_description`, `wrong_assumption`,
+  `failure_tags_json`, `what_could_be_done`, `suggested_action`,
+  `review_confidence`, `reviewed_at`, and `reviewed_by`.
+- `positions.trade_failure_reason` mirrors the short botrun reason for quick
+  table scanning, but botrun remains the primary analysis unit.
+- Durable guidance now lives in
+  `wiki/research/gridsim/botrun_analysis.md`.
+
+## Adversarial Executor Audit Gaps
+
+Captured on 2026-07-10 from four read-only adversarial agents covering grid,
+`pbot`, `tradebot`, and shared accounting/reporting. No files were edited by
+the agents. Treat this as a prioritized repair backlog before trusting more
+executor comparisons or rerunning optimization sweeps.
+
+### Critical / High
+
+- Stop exits hide gap-through-stop losses.
+  - Affected paths:
+    - `research/gridsim/runner.py`: `manage_tradebot`, `manage_pbot`,
+      `exit_tradebot`, `exit_pbot`.
+    - `research/gridsim/ledger.py`: `Ledger.fill`.
+  - Problem: `pbot` and `tradebot` detect stop crosses using executable
+    bid/ask, but pass the configured `stop_price` into the market exit. If a
+    long stop is `98` and next bid is `90`, the simulator exits near `98`, not
+    `90`, understating loss, drawdown, and fees.
+  - Desired behavior: stop-market exits should trigger on bid/ask cross and
+    fill from the current executable quote side, with modeled slippage/fee
+    applied there. This is especially important for trailed stops and gap
+    scenarios.
+
+- Reported equity-series drawdown is not executable bid/ask equity.
+  - Affected paths:
+    - `research/gridsim/report.py`: `equity_quote_rows`.
+    - `research/gridsim/account_series.py`: `mark_to_market_pnl`.
+    - `research/gridsim/sweep.py`: `sweeprun_result` /
+      `sweeprun_executor_result` stored `max_dd` fields.
+  - Problem: report equity rows collapse each quote to midpoint `close`, then
+    mark-to-market falls back to that midpoint. Longs are not marked to bid and
+    shorts are not marked to ask, so spread-sensitive drawdown is too
+    favorable.
+  - Desired behavior: carry `bid` and `ask` through equity rows and mark longs
+    to executable bid, shorts to executable ask, including taker exit costs.
+
+- Tradebot `min_notional` can override risk and investment caps.
+  - Affected paths:
+    - `research/gridsim/runner.py`: `start_tradebot` sizing.
+    - `research/gridsim/executors/tradebot.py`: validation.
+    - `research/gridsim/report.py`: Tradebot config display.
+  - Problem: `qty = max(min(risk_qty, max_qty), min_qty)` can force a trade
+    above both configured risk and reserved investment. Example:
+    `investment = 5`, `min_notional = 10`, `entry = 100` creates a
+    10-notional order.
+  - Desired behavior: if `min_notional` exceeds risk/investment cap, reject or
+    skip the signal with an explicit diagnostic event. Validate
+    `min_notional > 0` and display it in reports.
+
+- `pbot` misses crossed add levels.
+  - Affected path: `research/gridsim/runner.py`: `manage_pbot` /
+    `try_pbot_add`.
+  - Problem: only one add level is checked per quote. If price jumps from
+    entry through `1R`, `2R`, and `3R` in one quote, only the first add fills,
+    so the pyramid basket, shared stop, and later PnL are wrong.
+  - Desired behavior: consume all crossed add levels in order on the same
+    quote, while recomputing break-even/trailing stop after each add and
+    stopping if the next add cannot support the invariant.
+
+- Grid exact level/boundary touches can be missed by raw float comparison.
+  - Affected paths:
+    - `nuubot/executors/grid/grid.py`: grid level generation.
+    - `research/gridsim/runner.py`: `match_one_limit`,
+      `boundary_reason`.
+  - Problem: binary float levels such as `105.00000000000001` are compared
+    directly. A displayed `105` touch may not fill; a displayed `110` boundary
+    may not stop.
+  - Desired behavior: introduce tick-size rounding or tolerance at level
+    generation and comparisons. Add exact-touch tests for fills and boundaries.
+
+### Medium
+
+- Account reserve is only an upfront config gate; no runtime margin or
+  liquidation accounting exists.
+  - Affected paths:
+    - `research/gridsim/account.py`: `Account.reserve`.
+    - `research/gridsim/runner.py`: runner initialization reserve.
+  - Problem: leverage only allows `investment <= starting_equity * leverage`.
+    Equity losses, open exposure, fees, and liquidation never feed back into
+    account availability.
+  - Desired behavior: add a trade/exchange/account simulator layer that tracks
+    runtime exposure, equity, margin, available balance, and liquidation or
+    margin-stop behavior before using leverage results for conclusions.
+
+- pbot and tradebot sizing ignore modeled costs.
+  - Affected paths:
+    - `research/gridsim/runner.py`: `start_pbot`, `start_tradebot`.
+    - `research/gridsim/ledger.py`: `Ledger.fill`.
+    - `research/gridsim/account.py`: `fill_price`, `fee`.
+  - Problem: risk and investment caps use raw entry/add/stop distances. Actual
+    fills include slippage and fees, so a nominal `1%` risk stop can exceed
+    `1%`; a basket sized to configured investment can exceed it after costs.
+  - Desired behavior: size using expected modeled entry and exit fill prices
+    plus fees, or make risk/investment definitions explicitly pre-cost and
+    store post-cost risk facts separately.
+
+- pbot validation allows impossible derived prices and bad quantities.
+  - Affected paths:
+    - `research/gridsim/executors/pbot.py`: validation.
+    - `research/gridsim/runner.py`: `start_pbot`.
+    - `research/gridsim/ledger.py`: `Ledger.order`.
+  - Problem: positive entry and add multiples are validated, but derived short
+    add prices can become zero/negative. The planned-notional denominator can
+    become zero/negative and create bad `max_qty` or negative orders.
+  - Desired behavior: validate derived stop/add prices for both long and short
+    plans before running. Ledger/order should reject non-positive quantity and
+    price.
+
+- Tradebot silently drops zero/missing ATR signals.
+  - Affected paths:
+    - `research/gridsim/runner.py`: `start_tradebot`.
+    - `research/gridsim/signalers/emacross.py`: signal ATR mapping.
+  - Problem: if ATR is missing or zero, `start_tradebot` returns without an
+    event. The pending signal is cleared, making warmup/data problems look like
+    ordinary no-trade periods.
+  - Desired behavior: emit `signal_skip` with reason `missing_atr` or
+    `invalid_atr`, consistent with ATR-bound grid warmup handling.
+
+- Overall APR excludes idle backtest time.
+  - Affected paths:
+    - `research/gridsim/report.py`: `stats_from_rows`,
+      `botruns_duration_seconds`.
+    - `research/gridsim/metrics.py`: `simple_apr_pct`.
+  - Problem: APR annualizes over first botrun start to last botrun stop, not
+    the configured date window. Strategies that trade briefly can show
+    inflated APR in sweeps.
+  - Desired behavior: store/report both active-time APR and window APR, and
+    use window APR for cross-sweep comparisons.
+
+- Side-specific drawdown fields are not comparable to overall drawdown.
+  - Affected paths:
+    - `research/gridsim/report.py`: `stats_from_rows`, `side_stats`.
+    - `research/gridsim/sweep.py`: fixed result columns such as
+      `long_max_dd` and `short_max_dd`.
+  - Problem: overall `max_dd` can use equity series, while `long_max_dd` and
+    `short_max_dd` are closed-botrun sequence drawdowns with starting equity
+    `0`. They ignore open mark-to-market risk and taker exit cost.
+  - Desired behavior: rename these as botrun-sequence side drawdowns or compute
+    side-specific executable equity drawdowns.
+
+- Drawdown percentage can use the wrong denominator.
+  - Affected path: `research/gridsim/report.py`: `drawdown_stats`.
+  - Problem: drawdown percent uses the final high-water denominator after the
+    loop, so a later peak can dilute an earlier maximum drawdown percentage.
+  - Desired behavior: store the denominator at the moment the max drawdown is
+    observed.
+
+- Maker limit fills can violate limit price.
+  - Affected paths:
+    - `research/gridsim/runner.py`: `match_one_limit`.
+    - `research/gridsim/ledger.py`: `Ledger.fill`.
+    - `research/gridsim/account.py`: `fill_price`.
+  - Problem: limit orders trigger at `order.price`, then adverse slippage is
+    applied even for maker fills. A buy limit can fill above its limit and a
+    sell limit below it.
+  - Desired behavior: centralize fill semantics in an exchange simulator.
+    Maker limit fills should never be worse than the limit price; slippage
+    rules should distinguish maker, taker, market, stop-market, and gap fills.
+
+- Canceled unfilled grid orders disappear from botrun/report attribution.
+  - Affected paths:
+    - `research/gridsim/order.py`: no creation/cancel timestamps.
+    - `research/gridsim/report.py`: `lifecycle_botruns`, positions/order
+      tables.
+  - Problem: canceled orders that never created positions or fills are not
+    attributed to a botrun and are hidden in drilldowns, so botrun order counts
+    can disagree with ledger truth.
+  - Desired behavior: add order lifecycle timestamps and attribute orders by
+    creation/cancel/fill time to executor lifecycle windows.
+
+### Low / Auditability
+
+- pbot and tradebot trailing stop movement is not emitted or rendered.
+  - Affected paths:
+    - `research/gridsim/runner.py`: `trail_pbot_stop`,
+      `trail_tradebot_stop`.
+    - `research/gridsim/executors/pbot.py`: chart display.
+    - `research/gridsim/executors/tradebot.py`: chart display.
+  - Problem: state trails internally, but only initial and final stop values
+    are visible. This makes no-loss-after-`1R` and trailing-stop behavior hard
+    to audit from charts.
+  - Desired behavior: emit stop-move events and render stop-path lines.
+
+- Grid level report uses template entry price for signal-driven runs.
+  - Affected paths:
+    - `research/gridsim/report.py`: config table and grid level table.
+    - `research/gridsim/runner.py`: actual entry stored on
+      `executor_start`.
+  - Problem: signal-driven and ATR-bound grids rebuild plans from actual
+    executable quote price, but some report calculations still use static
+    `grid.entry_price`.
+  - Desired behavior: use lifecycle `executor_start.entry` for per-botrun
+    level/PnL reporting, or clearly label static config rows as template-only.
+
+- Run-local ledger DB cannot identify executors directly.
+  - Affected path: `research/gridsim/botmanager.py` ledger schema/storage.
+  - Problem: one ledger row is written per executor but does not include
+    `executor_index`, `executor_name`, or `executor_title`. Consumers must
+    infer from insert order or parse position IDs.
+  - Desired behavior: store executor identity on run-local ledger rows,
+    matching sweep executor fact tables.
+
+### Suggested Repair Order
+
+1. Introduce or extract a deterministic trade/exchange simulator layer:
+   order submission, quote processing, fills, cancels/rejections, fees,
+   slippage, tick/lot/min-notional, stop-market gap behavior, and bid/ask
+   mark-to-market.
+2. Fix executable stop fills and bid/ask equity marking before trusting
+   executor comparisons.
+3. Fix tradebot `min_notional` and cost-aware risk sizing.
+4. Fix pbot multi-level add crossing and derived-price validation.
+5. Add tick-size/tolerance handling for grid comparisons.
+6. Add audit events for trailing stop moves and skipped invalid signals.
+7. Rerun key sweeps only after the execution/accounting fixes land; prior
+   sweep PnL/DD may be optimistic.
+
+## Six-Regime Sweep Notes
+
+- These notes were moved out of `HANDOFF.md` so the root handoff can stay
+  focused on the root Nautilus proof lane.
+- GridSim Sweep 1 was rerun over six BTCUSDT market-regime quarters:
+  - Classic bull: 2020-10-01 to 2020-12-31.
+  - Volatile bull: 2021-01-01 to 2021-03-31.
+  - Modern bull: 2024-01-01 to 2024-03-31.
+  - Crash quarter: 2021-04-01 to 2021-06-30.
+  - Black swan bear: 2022-04-01 to 2022-06-30.
+  - Recent bear: 2025-10-01 to 2025-12-31.
+- Sweep 1 currently expands to 36 runs:
+  `6 windows x 3 ema_fast values x 2 ema_regime values`.
+- Sweep 1 `sigdir_pct` is back to `5`.
+- Missing BTCUSDT `1m` Nautilus quote-catalog months were generated from
+  native Binance `1m` ZIP/parquet inputs only. Do not derive these periods from
+  `1s` data.
+- Six-regime Sweep 1 completed 36/36. Executor 1 is the candidate path:
+  - Combined PnL: -6138.22, average DD 311.71, worst DD 770.27.
+  - Executor 1 PnL: 2401.53, average DD 264.35, worst DD 449.80.
+  - Executor 2 PnL: -8539.75, average DD 346.32, worst DD 581.28.
+- Executor 2 / opposite-side execution is research-only evidence for now.
+  It consistently drags down the combined result and should not be treated as
+  a deploy candidate.
+- Best cross-regime Executor 1 settings:
+  - `11/21 r200`: total PnL 1109.98, average DD 222.61, worst DD 380.63,
+    positive in 6/6 periods.
+  - `9/21 r200`: total PnL 992.31, average DD 220.16, worst DD 267.85,
+    positive in 6/6 periods.
+  - `7/21 r200`: total PnL 504.77, average DD 255.84, worst DD 449.80,
+    positive in 5/6 periods.
+- `11/21 r200` has the best raw PnL, but `9/21 r200` is more resilient for
+  leverage because its worst drawdown is materially lower.
+- Post-run analysis found the `11/21 r200` worst drawdown came from a multi-day
+  whipsaw cluster in 2021 Q1, not a single bad wick. A short same-side entry
+  cooldown after a `lower_bound` loss looks promising:
+  - Approximate 12h cooldown improved `11/21 r200` total PnL from 1109.98 to
+    1202.17 and reduced botrun-sequence worst DD from 249.34 to 157.14.
+  - Longer cooldowns begin skipping recovery winners.
+  - This is an approximation from completed botrun sequences, not yet a true
+    simulator rerun.
+- GridSim entry cooldown is documented as a learning but not implemented.
+  It should be risk-owned: executors report stop reason, side, stop time, and
+  realized PnL; risk decides whether a new executor lifecycle may start.
+- Latest six-regime sweep verification:
+
+```bash
+uv run python -m compileall nuubot/signalers/emacross/emacross.py scripts/kline2quotes.py
+./gridsim.sh sweep run 1 --workers 8
+```
+
+- Result: Sweep 1 completed 36/36 six-regime runs in about 253.8s after the
+  quote-catalog and EMA as-of sorting fixes.
+- Next research action: implement risk-owned same-side entry cooldown after
+  `lower_bound` losses, start with about 12h, then rerun Sweep 1 against the
+  six regime periods to replace the current approximation with simulator
+  evidence.
 
 ## Current Work
 
@@ -187,15 +510,15 @@ where sweep_id = 1;
 
 ## Decisions
 
-- GridSim is branch-scoped research. Experimental simulator/report code can
-  live here until it proves useful.
+- GridSim is isolated research in this `master` worktree. Experimental
+  simulator/report code can live here until it proves useful.
 - Common logic belongs in shared `nuubot/**` code. If GridSim finds a common
-  bug or useful small primitive, fix it in this worktree, migrate that patch to
-  `main`, then sync back.
+  bug or useful small primitive, fix it in this worktree and keep the patch
+  easy to carry back into the shared `master` proof lane.
 - Grid math is shared now. GridSim calls
   `nuubot.executors.grid.GridExecutor`; it does not carry a duplicate
   `grid.py`.
-- `GridExecutorConfig.reserve_pct` defaults to `0` so existing main behavior
+- `GridExecutorConfig.reserve_pct` defaults to `0` so existing shared behavior
   stays unchanged. GridSim configs pass `reserve_pct = 5`.
 - `research/gridsim` is no longer a nested project. It has no local
   `pyproject.toml`, `uv.lock`, `.venv`, local wiki, local workspace, local
@@ -289,7 +612,7 @@ workspace/research/gridsim/bot_<id>/
 - Report charts render two price panels, each with an equity panel, plus one
   volume panel. ECharts auto-scales price axes from rendered candles.
 - Report charts now use shared `nuubot.core.chart_settings` defaults, matching
-  the main `nuubot2` MT5-outline report look.
+  the root `nuubot2` MT5-outline report look.
 - Volume panels use real Binance kline parquet volume from
   `C:\workspace\data\parquet\<SYMBOL>\1s\` when available. Quote-row counts
   are not used as fake volume.
@@ -416,33 +739,32 @@ event
   place. Later, consider a normalized sweep-summary table/view and adding
   drawdown metrics to stored summary facts; current summary facts live in
   `sweeprun.result_json`.
-- Pyramid executor research: create a new executor based on defensive
-  pyramiding. This is not a DCA bot. It must cascade entries only when the
-  active setup is already winning. Initial position is small and signal-backed;
-  add only to winners at predefined `R` milestones; never average down by
-  default. Once the setup is past the first entry and has earned the first
-  cascade/add, the planned stop state should make the combined setup breakeven
-  or profitable; from that point there should be no modeled chance of losing
-  the setup, except for unforeseen slippage or gaps in abnormal/black-swan
-  market conditions. That exception must be tracked separately from normal
-  modeled strategy loss. Move stops after each add so remaining risk shrinks,
-  reaches breakeven, or locks profit; cap risk per setup, total exposure, max
-  adds, daily loss, bot drawdown, and consecutive-loss pause. First backtest
-  variants should cover risk percent, add spacing, add size,
-  fixed/ATR/structure stops, ATR/EMA/swing trailing, max adds,
+- Pyramid executor research: `pbot` v1 exists as a distinct executor based on
+  defensive pyramiding. This is not a DCA bot. It must cascade entries only
+  when the active setup is already winning. Initial position is small and
+  signal-backed; add only to winners at predefined `R` milestones; never
+  average down by default. Once the setup is past the first entry and has
+  earned the first cascade/add, the planned stop state should make the combined
+  setup breakeven or profitable; from that point there should be no modeled
+  chance of losing the setup, except for unforeseen slippage or gaps in
+  abnormal/black-swan market conditions. That exception must be tracked
+  separately from normal modeled strategy loss. Move stops after each add so
+  remaining risk shrinks, reaches breakeven, or locks profit; cap risk per
+  setup, total exposure, max adds, daily loss, bot drawdown, and
+  consecutive-loss pause. Next variants should cover risk percent, add spacing,
+  add size, fixed/ATR/structure stops, ATR/EMA/swing trailing, max adds,
   signal-flip/time/regime exits, and regime filters.
 - Recommended next order: promote confirmed strategy principles from this
-  temporary handoff into durable docs, then start the first pyramid bot
-  executor, named `pbot`.
+  temporary handoff into durable docs, then tune `pbot` variants and implement
+  the risk-owned cooldown learning.
 - Sweep summaries are now easy to query with `./gridsim.sh sweep summary`;
   use that command to compare future sweeps/runs.
 - `pbot` intent: first entry is deliberately small; if the setup wins and
   reaches predefined milestones, add on, then add on again while moving stops
   so the combined setup cannot model a normal loss after the first cascade.
-- After `pbot` exists, create a pyramid sweep using the same BTCUSDT data,
-  date windows, and EMA-cross signaler family as Sweep 1. Start this sweep with
-  `opp_executor = false`; do not include the opposite executor in the first
-  pyramid comparison.
+- `pbot` Sweep 2 exists using the same BTCUSDT data, date windows, and
+  EMA-cross signaler family as Sweep 1 with `opp_executor = false`. Do not add
+  the opposite executor to the first pyramid comparison.
 - Pyramid sweep comparison question: with the same signaler and same market
   periods, does `pbot` beat the Sweep 1 grid executor side on both profit and
   drawdown? Compare against Sweep 1 Executor 1 rather than the combined
@@ -463,23 +785,237 @@ event
   metrics, tags, regimes, custom signalers, custom executors, and arbitrary
   parameter combinations.
 
+## Simulator Runner Update - 2026-07-10
+
+- Current manual runner/executors remain the parity baseline. New simulator
+  executor kinds are `simgridbot`, `simpbot`, and `simtradebot`, routed through
+  `research/gridsim/simrunner.py` by `research/gridsim/runner_select.py`.
+- `research/gridsim/executor_registry.py` owns the executor family mapping:
+  `simgridbot -> grid`, `simpbot -> pbot`, and
+  `simtradebot -> tradebot`. The sim kinds reuse existing TOML child sections
+  (`[executor.grid]`, `[executor.pbot]`, `[executor.tradebot]`) so sweeps can
+  be cloned by changing `executor_kind`.
+- `SimAccount` owns order crossing, fills, cancellations, rejections, fees, and
+  slippage, but writes through to the existing per-executor `Ledger`, `Order`,
+  `Fill`, and `Position` shapes so reports and sweep fact tables continue to
+  work. Report-visible equity/drawdown still comes from existing ledger-based
+  `account_series()`.
+- Quote processing snapshots already-open orders at the start of each quote;
+  callback-created resting orders are not eligible until the next quote.
+  Signal entries preserve no-lookahead: same-timestamp signal/quote does not
+  enter on that quote.
+- New smoke sweeps:
+  - Sweep 8: manual grid, January 2021, Sweep 1 core settings.
+  - Sweep 9: `simgridbot`, January 2021, same settings as Sweep 8.
+  - Sweep 10: manual grid, Q1 2021, Sweep 1 core settings.
+  - Sweep 11: `simgridbot`, Q1 2021, same settings as Sweep 10.
+  - Sweep 12: `simpbot`, January 2021, Sweep 2 core settings.
+  - Sweep 13: `simtradebot`, January 2021, Sweep 3 core settings.
+- Sweeps 8-13 completed and populated `sweeprun_executor_summary`. Manual/sim
+  grid pairs matched numerically for these smoke windows; executor names differ
+  as intended (`gridbot` versus `simgridbot`).
+- Post-implementation adversarial code audit found and this pass fixed:
+  bid/ask drawdown marking in `report.equity_quote_rows()`, multi-level
+  `simpbot` gap adds in one quote, and detailed family executor validation
+  during sweep expansion.
+- Proof commands run for this update:
+  - `uv run python -m compileall research/gridsim tests/test_gridsim_simrunner.py`
+  - `uv run python -m unittest tests.test_gridsim_simrunner -v`
+  - `uv run python tests/test_grid_executor.py`
+  - `./gridsim.sh sweep run 8`
+  - `./gridsim.sh sweep run 9`
+  - `./gridsim.sh sweep run 10`
+  - `./gridsim.sh sweep run 11`
+  - `./gridsim.sh sweep run 12`
+  - `./gridsim.sh sweep run 13`
+  - `uv run python -m unittest tests.test_gridsim -v` passed 27/28 tests and
+    retained the known date-window expectation failure below.
+  - `./sqlite.sh "select sweep_id, run_no, executor_id, executor_name, executor_kind, datename, round(net_pnl, 8) as net_pnl, round(max_dd, 8) as max_dd, botruns, fills from sweeprun_executor_summary where sweep_id between 8 and 13 order by sweep_id, executor_id;"`
+- Known caveat: `uv run python -m unittest tests.test_gridsim -v` still has an
+  existing date-window expectation failure in
+  `test_kline_files_can_require_complete_signal_window`; current date-only end
+  semantics include the full end day, so `2025-03-01` requires the March
+  parquet file.
+
+## Transaction / Sizing Audit - 2026-07-10
+
+- Full transaction reconciliation across all completed sweeps `1` through `13`
+  passed with no issues:
+  - `975` sweepruns checked;
+  - `1,045` executor ledgers checked;
+  - `160,546` positions checked;
+  - `389,654` orders checked;
+  - `321,092` fills checked;
+  - no missing per-run DBs;
+  - no open position rows or open order rows at run end;
+  - no mismatches in order/fill references, quantities, sides, fees, ledger PnL,
+    summary counts, `net_pnl`, `net_profit_pct`, APR formula, or ending equity.
+- Manual grid versus `simgridbot` smoke parity:
+  - `sr_8_1` versus `sr_9_1` and `sr_10_1` versus `sr_11_1` have identical
+    fill and position economic signatures.
+  - Order row sequence differs, but the multiset of economic order signatures
+    is identical. This is not a PnL/accounting mismatch; it reflects ordering
+    differences in persisted orders.
+- Drawdown reporting caveat found during the audit:
+  - Stored `max_dd` / `max_dd_pct` use all quote events from
+    `report.equity_quote_rows()`.
+  - JSON/HTML chart equity arrays are display-timeframe series from
+    `chart.chart_view_payload()` (`15m`, `1h`, `4h`, `1d`) and can use
+    close-based kline rows for chart rendering.
+  - Sampled runs did not reproduce stored max DD from the chart equity arrays;
+    the chart can understate or slightly shift drawdown versus the stored
+    summary metric. Treat stored summary facts as the metric source. Later,
+    either expose an exact audit equity series or label chart equity as
+    display-resolution equity.
+- Normalization guidance from the adversarial results audit:
+  - return percent is `net_pnl / starting_equity * 100`;
+  - simple APR is annualized from return percent and elapsed seconds;
+  - max drawdown percent should not be annualized;
+  - use worst or stressed observed `max_dd_pct` across comparable windows before
+    computing a size multiplier such as `target_dd_pct / stressed_dd_pct`;
+  - do not scale a negative-expectancy strategy just because drawdown is low.
+- Current result read:
+  - Sweeps `8`-`13` are plumbing/simulator smoke tests, not sizing evidence.
+  - Sweep `3` tradebot event-window totals look strong, but Sweep `6` yearly
+    validation is negative in aggregate, so compare exact parameter combos
+    across common windows before sizing.
+  - Best current yearly tradebot candidate in
+    `sweep_yearly_param_combo`: `ema_fast=7`, `ema_slow=21`,
+    `ema_regime=200`, `atr_multiple=1.0`, `reward_r_multiple=3.0`;
+    five-year total PnL `2055.36`, worst year `-1037.80`, worst max DD
+    `12.60%`, profitable years `4/5`.
+- Metrics still needed before capital/risk sizing decisions:
+  average exposure percent, peak exposure percent, time in market percent, max
+  concurrent positions/botruns, actual notional per entry/fill, fees/slippage as
+  a percent of gross profit, return on average/max capital used, and stitched
+  multi-window equity-curve drawdown.
+
+## APR / Summary Metric Update - 2026-07-10
+
+- Summary-level APR semantics changed from active botrun-span APR to configured
+  window APR:
+  - `net_profit_pct = net_pnl / starting_equity * 100`;
+  - `apr_pct = net_profit_pct * 31,536,000 / duration_seconds`;
+  - `duration_seconds` is the configured `general.start` to `general.end`
+    window when parseable;
+  - date-only `end` includes the whole end day, matching data loading semantics;
+  - `active_duration_seconds` is the merged union of botrun active intervals;
+  - `apr_basis` records `window` or fallback `botrun`.
+- Existing `sweeprun_result` and `sweeprun_executor_result` rows are migrated in
+  `SweepManager.init_db()` when `apr_basis` is not already `window`. The
+  backfill preserves the old duration into `active_duration_seconds` before
+  recalculating window `duration_seconds` and `apr_pct`.
+- Adversarial audit fixes applied:
+  - `drawdown_stats()` now computes `max_pct` as the maximum per-step
+    drawdown percentage using the peak at the drawdown moment, not
+    `max_drawdown / final_peak`;
+  - `active_duration_seconds` now merges overlapping botrun intervals instead
+    of using first-start to last-stop span.
+- Smoke sweeps `8` through `13` were regenerated after the APR and drawdown
+  fixes. Verification query showed all `1,045` executor fact rows have
+  `apr_basis = 'window'`.
+- Proof commands run:
+  - `uv run python -m unittest tests.test_gridsim_simrunner -v` passed `15/15`;
+  - `uv run python -m compileall research/gridsim tests/test_gridsim_simrunner.py tests/test_gridsim.py`;
+  - `uv run python tests/test_grid_executor.py`;
+  - `uv run python -m unittest tests.test_gridsim -v` still has the known
+    date-only/March parquet expectation failure in
+    `test_kline_files_can_require_complete_signal_window`.
+
+## Fixed-Package Executor Comparison - 2026-07-10
+
+- Use Sweeps `4`, `5`, `6`, and `14` for five-year executor validation. Compare
+  fixed packages with `years = 5`; do not cherry-pick one best run per year.
+- Strict `profitable_years = 5` returns no executor package.
+- Best current fixed package by executor family, using executor index `1` only:
+  - `tradebot`: Sweep `6`, `ema_fast=7`, `ema_regime=200`,
+    `atr_multiple=1.0`, `reward_r_multiple=3.0`; total PnL `2055.36`,
+    average window APR `4.11%`, worst year `-1037.80`, worst DD `1284.58`
+    (`12.60%`), profitable years `4/5`, `total_pnl / worst_dd = 1.60`.
+  - `pbot`: Sweep `5`, `ema_fast=7`, `ema_regime=100`; total PnL `-10.52`,
+    average window APR `-0.02%`, worst year `-204.50`, worst DD `263.72`
+    (`2.62%`), profitable years `2/5`, `total_pnl / worst_dd = -0.04`.
+  - `grid`: Sweep `4`, `ema_fast=9`, `ema_regime=200`; total PnL `-154.57`,
+    average window APR `-0.31%`, worst year `-880.31`, worst DD `915.57`
+    (`9.15%`), profitable years `2/5`, `total_pnl / worst_dd = -0.169`.
+- Survival-first tradebot alternative: `ema_fast=7`, `ema_regime=200`,
+  `atr_multiple=1.5`, `reward_r_multiple=3.0`; lower total PnL `1117.82`,
+  better worst year `-815.98`, worst DD `1214.24` (`11.82%`), profitable
+  years `4/5`.
+- `trailing-tradebot` is a separate executor kind that uses the existing
+  tradebot config family but disables fixed take-profit. It trails by `1R` and
+  exits when the trailing stop is reached. Sweep `14` reran the same 2021-2025
+  yearly BTCUSDT validation as Sweep `6`, with `atr_multiple` in
+  `[0.5, 1.0, 1.5, 2.0]` and no RR dimension. Best package:
+  `ema_fast=7`, `ema_regime=200`, `atr_multiple=2.0`; total PnL `1938.88`,
+  average window APR `3.87%`, worst DD `1230.67` (`11.66%`), profitable years
+  `3/5`, `total_pnl / worst_dd = 1.575`.
+- Direct best-package comparison: the fixed-target `tradebot` still leads
+  `trailing-tradebot` on total PnL and average APR (`2055.36` / `4.11%` vs
+  `1938.88` / `3.87%`), while `trailing-tradebot` slightly lowers worst DD
+  (`1230.67` vs `1284.58`) and worst DD% (`11.66%` vs `12.60%`). Year detail:
+  trailing was better in `2022`, `2023`, and `2024`, but gave back too much in
+  `2021` and `2025`.
+- Do not use aggregate all-row sweep averages as executor evidence because
+  sweep search budgets differ (`grid`/`pbot` each have `6` packages; `tradebot`
+  has `72` packages; `trailing-tradebot` has `24` packages). Best-package
+  comparisons are useful but carry multiple-comparison bias.
+- Adversarial audit fixes during this slice:
+  - `SimRunner` now initializes `executor_family`; this fixed the inherited
+    runner-method regression caught by `tests.test_gridsim_simrunner`;
+  - `SimRunner.start_tradebot()` now uses the shared tradebot target/trailing
+    helpers instead of hardcoding a fixed target;
+  - the yearly comparison SQL now joins best-package year rows on `ema_slow`;
+  - trailing tests cover long, short, and report table rendering.
+- Proof commands run:
+  - `uv run python -m unittest tests.test_gridsim_simrunner -v` passed `15/15`;
+  - `uv run python -m unittest tests.test_gridsim.GridSimTests.test_trailing_tradebot_has_no_fixed_target_and_exits_at_trailing_stop tests.test_gridsim.GridSimTests.test_trailing_tradebot_short_trails_without_fixed_target -v`;
+  - `uv run python -m compileall research/gridsim tests/test_gridsim.py tests/test_gridsim_simrunner.py`;
+  - `./gridsim.sh sweep run 14 --workers 8` completed `120/120` in
+    `2206.144679s`;
+- `sqlite3 workspace/research/gridsim/sweeps.db ".read workspace/research/gridsim/sweeps/sweep456_yearly_compare.sql"`.
+
+## Latest Sweep 15 Result Surface
+
+- Added first-class sweep result dimensions in `research/gridsim/sweep.py`:
+  `executor_param_name`, `signaler_name` with regime text, `run_name`, and
+  `combo_name` backfilled from those fixed columns. Example for Sweep 15:
+  `executor_param_name = ATR 1.0 RR 1:3`,
+  `signaler_name = EMA Cross 7/21 Regime: EMA 200`, and
+  `run_name = ATR 1.0 RR 1:3 | EMA Cross 7/21 Regime: EMA 200`.
+- Created `workspace/research/gridsim/sweeps/s15_standard_results.sql`.
+  It returns five period rows plus a `2021-2025` rollup row from
+  `sweeprun_executor_result`, with no JSON extraction.
+- Sweep 15 rerun completed 5/5 in about `73.31s` wall-clock with
+  `--workers 5`. Standard report rollup: total net profit `2055.36`,
+  gross profit `16055.65`, gross loss `-14000.29`, fees `1031.50`, weighted
+  win rate `30.12%`, net profit `20.55%`, APR `4.11%`, worst yearly max DD
+  `1284.59`, and worst yearly max DD% `12.60%`.
+- Query plan check confirms the report path uses
+  `sqlite_autoindex_sweeprun_executor_result_1 (sweep_id=?)` and the
+  `sweeprun` primary-key index; observed runtime was about `0.003s`.
+- New sweep policy: create a new sweep when the research dimension changes
+  (for example Hurst exponent, momentum, new regime gate, new signaler family,
+  or new executor behavior). Tweaking values inside an existing variation grid
+  can update and rerun that sweep config. Standard comparison output should
+  keep both period rows and one grouped rollup row for the same package.
+
 ## Resume Order
 
 1. If resuming from this handoff, first check the current diff. Multiple files
    are intentionally changed now: root/research/sweeps AGENTS routing, sweep
    summary code, tests, and this handoff.
-2. Use `./gridsim.sh sweep summary 1 --executor 1 --limit 12` for the current
-   Sweep 1 Executor 1 baseline.
+2. Use `./gridsim.sh sweep summary 1 --executor 1 --limit 36` for the current
+   six-regime Sweep 1 Executor 1 baseline.
 3. Promote the confirmed strategy principles
    from this handoff into durable docs (`AGENTS.md`, `wiki/project.md`, or a
    focused wiki page) in a separate cleanup pass.
-4. Then start `pbot`, the first pyramid executor, as a distinct executor, not
-   DCA: one small signal-backed entry, winner-only cascade entries, stop
-   movement to breakeven/profit after the first cascade, and separate tracking
-   for black-swan slippage/gap risk.
-5. Create the first `pbot` sweep with the Sweep 1 EMA-cross signaler/data/date
-   windows and `opp_executor = false`, then compare `pbot` to Sweep 1 Executor
-   1 on net profit, max drawdown, worst trade, and time in drawdown.
+4. Implement risk-owned same-side entry cooldown after `lower_bound` losses,
+   starting around 12h, with executors reporting stop reason, side, stop time,
+   and realized PnL.
+5. Rerun six-regime Sweep 1 after the cooldown change, then compare against the
+   current approximation and decide whether the same risk logic should be
+   applied to a `pbot` variant sweep.
 
 ## Files Changed
 
@@ -487,7 +1023,10 @@ event
 - `gridsim.sh`
 - `pyproject.toml`
 - `uv.lock`
+- `nuubot/signalers/emacross/emacross.py`
 - `nuubot/executors/grid/grid.py`
+- `scripts/kline2quotes.py`
+- `wiki/kline2quotes.md`
 - `tests/test_grid_executor.py`
 - `tests/test_gridsim.py`
 - `nuubot/core/chart_settings.py`
@@ -497,6 +1036,8 @@ event
 - `wiki/index.md`
 - `wiki/research/gridsim/**`
 - `workspace/research/gridsim/.gitignore`
+- `workspace/research/gridsim/sweeps/AGENTS.md`
+- `workspace/research/gridsim/sweeps/s1.config.toml`
 - `workspace/research/gridsim/templates/**`
 
 ## Proof
@@ -555,5 +1096,7 @@ event
 
 ## Next Action
 
-- Add sweep summary/compare output over `sweeps.db` results, then wrap the same
-  manager calls from a local TUI.
+- Implement risk-owned same-side entry cooldown after `lower_bound` losses,
+  starting around 12h, then rerun six-regime Sweep 1 to replace the current
+  completed-botrun approximation with simulator evidence.
+- Later: wrap the manager/sweep summary calls from a local TUI.

@@ -8,7 +8,7 @@ import struct
 import duckdb
 import polars as pl
 
-from .config import Event
+from .config import Event, entry_action
 
 TIMEFRAME_US = {
     "1s": 1_000_000,
@@ -44,7 +44,7 @@ def load_events(symbol: str, start: str, end: str, side: str, data: DataConfig, 
         raise RuntimeError(f"no quotes loaded for {symbol} {start} -> {end}")
     if manual_signal:
         signal_ts = quotes[0].ts - 1
-        return (Event("signal", signal_ts, side=side, signal_id=f"{symbol}:{start}:{side}", signal_bar_ts=signal_ts), *quotes)
+        return (Event("signal", signal_ts, side=side, signal_id=f"{symbol}:{start}:{side}", signal_bar_ts=signal_ts, action=entry_action(side)), *quotes)
     return quotes
 
 
@@ -54,7 +54,7 @@ def load_nautilus_quotes(symbol: str, start: str, end: str, data: DataConfig) ->
     if not files:
         raise FileNotFoundError(f"no parquet files under {folder}")
     start_ns = parse_date_ns(start)
-    end_ns = parse_date_ns(end)
+    end_ns = parse_end_ns(end)
     rows = duckdb.connect().execute(
         """
         select bid_price, ask_price, ts_event
@@ -83,7 +83,7 @@ def load_kline_volumes(symbol: str, start: str, end: str, data: DataConfig, buck
         group by 1
         order by 1
         """,
-        [bucket_us, bucket_us, [str(path) for path in files], parse_date_us(start), parse_date_us(end)],
+        [bucket_us, bucket_us, [str(path) for path in files], parse_date_us(start), parse_end_us(end)],
     ).fetchall()
     return {int(ts): float(volume or 0.0) for ts, volume in rows}
 
@@ -96,7 +96,7 @@ def load_kline_candles(symbol: str, start: str, end: str, data: DataConfig, time
     rows = (
         pl.scan_parquet([str(path) for path in files])
         .select("open_time_us", "close_time_us", "open", "high", "low", "close", "volume")
-        .filter((pl.col("open_time_us") >= parse_date_us(start)) & (pl.col("open_time_us") < parse_date_us(end)))
+        .filter((pl.col("open_time_us") >= parse_date_us(start)) & (pl.col("open_time_us") < parse_end_us(end)))
         .with_columns((pl.col("close_time_us") + 1).alias("event_ts_us"))
         .sort("open_time_us")
         .select("open_time_us", "close_time_us", "event_ts_us", "open", "high", "low", "close", "volume")
@@ -127,7 +127,7 @@ def kline_files(folder: Path, symbol: str, start: str, end: str, timeframe: str 
 
 def month_starts(start: str, end: str) -> list[datetime]:
     start_dt = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
-    end_dt = datetime.fromisoformat(end).replace(tzinfo=timezone.utc)
+    end_dt = parse_end_datetime(end)
     if end_dt <= start_dt:
         return []
     current = start_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -145,7 +145,7 @@ def month_starts(start: str, end: str) -> list[datetime]:
 def validate_kline_coverage(rows: pl.DataFrame, symbol: str, start: str, end: str, timeframe: str) -> None:
     if rows.is_empty():
         raise RuntimeError(f"no {timeframe} kline rows for {symbol} between {start} and {end}")
-    end_us = parse_date_us(end)
+    end_us = parse_end_us(end)
     start_us = parse_date_us(start)
     if end_us <= start_us:
         return
@@ -170,13 +170,38 @@ def format_us(value: int) -> str:
 
 
 def parse_date_us(value: str) -> int:
-    dt = datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+    dt = parse_datetime(value)
+    return int(dt.timestamp() * 1_000_000)
+
+
+def parse_end_us(value: str) -> int:
+    dt = parse_end_datetime(value)
     return int(dt.timestamp() * 1_000_000)
 
 
 def parse_date_ns(value: str) -> int:
-    dt = datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+    dt = parse_datetime(value)
     return int(dt.timestamp() * 1_000_000_000)
+
+
+def parse_end_ns(value: str) -> int:
+    dt = parse_end_datetime(value)
+    return int(dt.timestamp() * 1_000_000_000)
+
+
+def parse_datetime(value: str) -> datetime:
+    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+
+
+def parse_end_datetime(value: str) -> datetime:
+    dt = parse_datetime(value)
+    if is_date_only(value):
+        return dt + timedelta(days=1)
+    return dt
+
+
+def is_date_only(value: str) -> bool:
+    return len(value) == 10 and value[4] == "-" and value[7] == "-"
 
 
 def decode_price(value: bytes) -> float:

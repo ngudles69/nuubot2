@@ -8,11 +8,15 @@ from nuubot.core.chart_settings import chart_settings as shared_chart_settings
 from .account_series import account_series
 from .chart_items import chart_time
 from .data import load_kline_candles, load_kline_volumes, timeframe_to_us
+from .executor_registry import executor_family, runtime_executor_family
 from .executors.grid import chart_display as grid_chart_display
 from .executors.pbot import chart_display as pbot_chart_display
+from .executors.pyramidbot import chart_display as pyramidbot_chart_display
+from .executors.tradebot import chart_display as tradebot_chart_display
 from .runner import RunOutput
 from .signalers.emacross import chart_display as emacross_signaler_chart_display
 from .signalers.manual import chart_display as manual_signaler_chart_display
+from .signalers.momregime import chart_display as momregime_signaler_chart_display
 
 
 CHART_TIMEFRAMES = ("15m", "1h", "4h", "1d")
@@ -68,8 +72,13 @@ def executor_display(output: RunOutput, executor: Any, rows: list[dict[str, Any]
     view = RunOutput(output.config, executor.plan, executor.ledger, executor.events, signals=output.signals)
     items: list[dict[str, object]] = []
     items.extend(signaler_display(output, executor, rows, quote_ts))
-    if executor.name == "pbot":
+    family = runtime_executor_family(str(output.config.raw["executor"]["executor_kind"]), str(executor.name))
+    if family == "pbot":
         items.extend(pbot_chart_display(view, quote_ts))
+    elif family == "pyramidbot":
+        items.extend(pyramidbot_chart_display(view, quote_ts))
+    elif family == "tradebot":
+        items.extend(tradebot_chart_display(view, quote_ts))
     else:
         items.extend(grid_chart_display(view, quote_ts))
     return items
@@ -86,6 +95,8 @@ def signaler_display(output: RunOutput, executor: Any, rows: list[dict[str, Any]
                 output.config.signaler.ema_slow,
             )
         )
+    elif output.config.signaler.signal_kind == "momregime":
+        items.extend(momregime_signaler_chart_display(output.signaler_rows, quote_ts))
     items.extend(manual_signaler_chart_display(output.config, executor.plan, quote_ts, output.signals, rows))
     return items
 
@@ -228,7 +239,15 @@ def chart_settings() -> dict[str, Any]:
 def chart_display(output: RunOutput) -> list[dict[str, object]]:
     rows = quote_rows(output)
     quote_ts = [row["ts"] for row in rows]
-    executor_chart_display = pbot_chart_display if output.config.raw["executor"]["executor_kind"] == "pbot" else grid_chart_display
+    family = executor_family(str(output.config.raw["executor"]["executor_kind"]))
+    if family == "pbot":
+        executor_chart_display = pbot_chart_display
+    elif family == "pyramidbot":
+        executor_chart_display = pyramidbot_chart_display
+    elif family == "tradebot":
+        executor_chart_display = tradebot_chart_display
+    else:
+        executor_chart_display = grid_chart_display
     return [
         *signaler_display(output, output, rows, quote_ts),
         *executor_chart_display(output, quote_ts),

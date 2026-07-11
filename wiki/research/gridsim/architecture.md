@@ -323,6 +323,45 @@ It does not own:
 - indicator/regime calculation;
 - portfolio-wide optimizer fanout.
 
+### Tradebot Family
+
+`tradebot`, `simtradebot`, and `trailing-tradebot` share the tradebot config
+family and core one-entry lifecycle. Preserve the configured executor kind as
+the result/report executor name where possible; use the executor family only
+for shared validation, parser selection, and runner behavior.
+
+`tradebot` uses ATR-based `R`, an initial stop, and a fixed target from
+`reward_r_multiple`. `trailing-tradebot` uses the same sizing and ATR fields,
+but disables the fixed target, forces a `1R` trailing stop, and exits when that
+trailing stop is reached. Reports for `trailing-tradebot` must not display a
+fixed target row.
+
+### Experimental Executor Families
+
+Executor kind names may use `family-variant` naming for isolated research
+variants. The family selects the config parser, validation, runner behavior,
+and report/chart ownership; the full kind is preserved as the result/report
+executor name so experiments remain queryable. Examples:
+
+- `pyramidbot`, `pyramidbot-hurst`, and `pyramidbot-momentum` use
+  `[executor.pyramidbot]`.
+- `gridbot-momentum`, `gridbot-trend`, and `gridbot-meanreversion` use
+  `[executor.grid]` when those variants are implemented.
+
+Experimental pairings are allowed to be intentionally narrow. A variant may
+require a specific signaler action such as `regime_ema250` or a specific
+payload path such as `regimes.ema250.state`. If the signaler does not declare
+that capability, the runner must fail at config validation. If a specific
+runtime signal lacks a required field or payload path, the runner must record a
+`signal_skip` event instead of opening a botrun. Failed variants should remain
+documented with the tested symbol/window/params and failure reason, so the
+same idea is not retested repeatedly without a new hypothesis.
+
+`pyramidbot` is separate from the existing `pbot` parity executor. It uses
+ATR-based `R`, fixed add levels, configured add size multipliers, a basket
+profit lock, and a trailing stop after scaling in. The existing `pbot` remains
+the known parity baseline unless a tested idea is deliberately promoted.
+
 ### Hedge Executor
 
 Later slice. Owns:
@@ -360,11 +399,25 @@ entry quote after the signal: long uses ask, short uses bid.
 
 ## Signaler And Regime
 
+Signalers declare a `SIGNAL_LIST` plus field and payload capabilities. The
+standard entry actions are `enter_long` and `enter_short`; non-entry actions
+such as `regime_change` are stored and displayed but must not start an
+executor. Additional signal names and payload paths are open-ended. They are
+not centralized into a fixed enum because experimental executors may need
+special evidence like `regime_ema250`, `momentum.state`, or
+`regimes.hurst.state`.
+
 First signaler can be manual:
 
 - start at configured time;
 - use configured anchor;
 - run until configured end or boundary exit.
+
+`momregime` is the first structured research signaler. It combines EMA trend
+regime, momentum, ATR percentage, entry actions, and regime-change actions. It
+keeps flat payload fields for older readers and adds nested fields under
+`regimes.*` and `momentum.*` for executor variants that require structured
+state.
 
 Current EMA-cross signaler:
 
@@ -605,11 +658,17 @@ precomputed 15m, 1h, 4h, and 1d report candles. The current
 Report performance metrics include net profit percentage and simple APR. For
 botruns, net profit percentage is `net_profit / botrun_investment`. For
 executor/overall summaries, net profit percentage is `net_profit /
-starting_equity`. APR is the simple annualized rate:
+starting_equity`. Summary APR is the simple annualized rate over the configured
+run window:
 
 ```text
-net_profit_pct * 365d / elapsed_duration
+net_profit_pct * 365d / window_duration
 ```
+
+Date-only `end` values include the whole end day. Botrun APR remains a
+botrun-duration label. Summary facts store `duration_seconds`,
+`active_duration_seconds`, and `apr_basis` so query users can see whether APR
+used the configured window or a fallback botrun basis.
 
 These metrics are calculated before report rendering. The HTML and chart code
 only display precomputed primitive values and text.

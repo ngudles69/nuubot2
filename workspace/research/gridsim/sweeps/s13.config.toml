@@ -1,0 +1,59 @@
+[sweep]
+doc = """
+Sweep 13: Sim tradebot 1-month smoke cloned from Sweep 3 core settings.
+This validates the simulator-backed one-entry one-exit executor through the
+sweep path.
+"""
+
+[[sweep.date_ranges]]
+label = "2021-JAN-BTC-SMOKE"
+start = "2021-01-01"
+end = "2021-01-31"
+
+[general]
+name = "btc jan ema simtradebot smoke"
+symbol = "BTCUSDT"
+start = "2021-01-01"
+end = "2021-01-31"
+opp_executor = false
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[risk]
+risk_kind = "research"
+
+[executor]
+executor_kind = "simtradebot"
+
+[executor.tradebot]
+side = "long"
+entry_price = 100
+investment = 2000
+risk_pct = 1
+atr_multiple = 1
+reward_r_multiple = 2
+stop_r_multiple = 1
+trail_stop = false
+trail_r_multiple = 1
+min_notional = 10
+
+[data]
+source = "nautilus_quotes"
+data_root = "/home/pc/workspace/data"
+timeframe = "1m"
+
+[account]
+name = "research"
+starting_equity = 10000
+leverage = 1
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+slippage_pct = 0.03

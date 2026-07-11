@@ -36,6 +36,10 @@ ask_size = max(volume / 2, min_size)
 Do not use kline high/low values as bid/ask prices. They are range extremes, not
 a simultaneous market spread.
 
+The converter sorts each source kline file by `close_time_us` before writing
+Nautilus quote ticks. Some older Binance monthly parquet files may not be
+stored in timestamp order, and Nautilus requires monotonic quote timestamps.
+
 ## Instrument Metadata
 
 The utility only converts symbols with explicit Nautilus instrument metadata in

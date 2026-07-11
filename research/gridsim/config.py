@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from typing import Any
 import tomllib
 
 from .account import Account
+from .executor_registry import EXECUTOR_KINDS, executor_family
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,8 +27,24 @@ SWEEP_CONFIG_ROOT = env_path("GRIDSIM_SWEEP_CONFIG_ROOT", WORKSPACE / "research"
 SWEEPRUN_ROOT = env_path("GRIDSIM_SWEEPRUN_ROOT", WORKSPACE / "research" / "gridsim" / "sweepruns")
 SWEEP_DB_PATH = env_path("GRIDSIM_SWEEP_DB_PATH", WORKSPACE / "research" / "gridsim" / "sweeps.db")
 
-SIGNALER_KINDS = {"manual", "emacross"}
-EXECUTOR_KINDS = {"grid", "pbot"}
+SIGNALER_KINDS = {"manual", "emacross", "momregime"}
+
+ENTER_LONG = "enter_long"
+ENTER_SHORT = "enter_short"
+REGIME_CHANGE = "regime_change"
+STANDARD_EVENT_KEYS = {
+    "kind",
+    "ts",
+    "bid",
+    "ask",
+    "side",
+    "signal_id",
+    "crossover_bar_ts",
+    "signal_bar_ts",
+    "atr",
+    "action",
+    "payload",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +57,9 @@ class Event:
     signal_id: str = ""
     crossover_bar_ts: int = 0
     signal_bar_ts: int = 0
+    atr: float = 0.0
+    action: str = ""
+    payload: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +71,8 @@ class GridConfig:
     oppdir_pct: float
     levels: int
     reserve_pct: float = 5.0
+    sigdir_atr_multiple: float = 0.0
+    oppdir_atr_multiple: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +84,36 @@ class PbotConfig:
     stop_loss_pct: float
     add_r_multiples: tuple[float, ...]
     add_size_multipliers: tuple[float, ...]
+    trail_r_multiple: float = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class TradebotConfig:
+    side: str
+    entry_price: float
+    investment: float
+    risk_pct: float
+    atr_multiple: float
+    reward_r_multiple: float
+    stop_r_multiple: float = 1.0
+    trail_stop: bool = False
     trail_r_multiple: float = 1.0
+    min_notional: float = 10.0
+
+
+@dataclass(frozen=True, slots=True)
+class PyramidBotConfig:
+    side: str
+    entry_price: float
+    investment: float
+    risk_pct: float
+    atr_multiple: float
+    add_r_multiples: tuple[float, ...]
+    add_size_multipliers: tuple[float, ...]
+    lock_r_multiple: float = 0.0
+    trail_r_multiple: float = 1.0
+    min_notional: float = 10.0
+    required_payload_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +140,8 @@ class BotConfig:
     data: Any | None = None
     opp_executor: bool = False
     pbot: PbotConfig | None = None
+    tradebot: TradebotConfig | None = None
+    pyramidbot: PyramidBotConfig | None = None
 
 
 def validate_params(raw: dict[str, Any]) -> None:
@@ -141,13 +194,16 @@ def load_bot_config(path: Path) -> BotConfig:
     executor_kind = require_text(require_section(raw, "executor"), "executor_kind")
     signaler = parse_signaler(raw)
     account = require_section(raw, "account")
-    grid = parse_grid(raw) if executor_kind == "grid" else None
-    pbot = parse_pbot(raw) if executor_kind == "pbot" else None
+    family = executor_family(executor_kind)
+    grid = parse_grid(raw) if family == "grid" else None
+    pbot = parse_pbot(raw) if family == "pbot" else None
+    tradebot = parse_tradebot(raw) if family == "tradebot" else None
+    pyramidbot = parse_pyramidbot(raw) if family == "pyramidbot" else None
     events = raw.get("events")
     data = raw.get("data")
     symbol = require_text(general, "symbol")
     data_config = parse_data(data) if data is not None else None
-    side = grid.side if grid is not None else require_pbot_config(pbot).side
+    side = executor_config_side(grid, pbot, tradebot, pyramidbot)
     if isinstance(events, list) and events:
         loaded_events = tuple(parse_event(row, index) for index, row in enumerate(events))
     elif data_config is not None:
@@ -173,6 +229,8 @@ def load_bot_config(path: Path) -> BotConfig:
         ),
         grid=grid,
         pbot=pbot,
+        tradebot=tradebot,
+        pyramidbot=pyramidbot,
         events=loaded_events,
         raw=raw,
         data=data_config,
@@ -196,7 +254,7 @@ def parse_signaler(raw: dict[str, Any]) -> SignalerConfig:
 def parse_grid(raw: dict[str, Any]) -> GridConfig:
     executor = require_section(raw, "executor")
     executor_kind = require_text(executor, "executor_kind")
-    if executor_kind != "grid":
+    if executor_family(executor_kind) != "grid":
         raise RuntimeError(f"unsupported executor_kind: {executor_kind}")
     grid = child_section(executor, "executor", "grid")
     return GridConfig(
@@ -207,6 +265,8 @@ def parse_grid(raw: dict[str, Any]) -> GridConfig:
         oppdir_pct=require_number(grid, "oppdir_pct"),
         levels=require_int(grid, "levels"),
         reserve_pct=float(grid.get("reserve_pct", 5.0)),
+        sigdir_atr_multiple=optional_number(grid, "sigdir_atr_multiple", 0.0),
+        oppdir_atr_multiple=optional_number(grid, "oppdir_atr_multiple", 0.0),
     )
 
 
@@ -221,7 +281,42 @@ def parse_pbot(raw: dict[str, Any]) -> PbotConfig:
         stop_loss_pct=require_number(pbot, "stop_loss_pct"),
         add_r_multiples=number_tuple(pbot.get("add_r_multiples"), "add_r_multiples"),
         add_size_multipliers=number_tuple(pbot.get("add_size_multipliers"), "add_size_multipliers"),
-        trail_r_multiple=float(pbot.get("trail_r_multiple", 1.0)),
+        trail_r_multiple=float(pbot.get("trail_r_multiple", 0.5)),
+    )
+
+
+def parse_tradebot(raw: dict[str, Any]) -> TradebotConfig:
+    executor = require_section(raw, "executor")
+    tradebot = child_section(executor, "executor", "tradebot")
+    return TradebotConfig(
+        side=require_text(tradebot, "side"),
+        entry_price=require_number(tradebot, "entry_price"),
+        investment=require_number(tradebot, "investment"),
+        risk_pct=require_number(tradebot, "risk_pct"),
+        atr_multiple=require_number(tradebot, "atr_multiple"),
+        reward_r_multiple=require_number(tradebot, "reward_r_multiple"),
+        stop_r_multiple=float(tradebot.get("stop_r_multiple", 1.0)),
+        trail_stop=optional_bool(tradebot, "trail_stop", False),
+        trail_r_multiple=float(tradebot.get("trail_r_multiple", 1.0)),
+        min_notional=float(tradebot.get("min_notional", 10.0)),
+    )
+
+
+def parse_pyramidbot(raw: dict[str, Any]) -> PyramidBotConfig:
+    executor = require_section(raw, "executor")
+    pyramidbot = child_section(executor, "executor", "pyramidbot")
+    return PyramidBotConfig(
+        side=require_text(pyramidbot, "side"),
+        entry_price=require_number(pyramidbot, "entry_price"),
+        investment=require_number(pyramidbot, "investment"),
+        risk_pct=require_number(pyramidbot, "risk_pct"),
+        atr_multiple=require_number(pyramidbot, "atr_multiple"),
+        add_r_multiples=number_tuple(pyramidbot.get("add_r_multiples"), "add_r_multiples"),
+        add_size_multipliers=number_tuple(pyramidbot.get("add_size_multipliers"), "add_size_multipliers"),
+        lock_r_multiple=float(pyramidbot.get("lock_r_multiple", 0.0)),
+        trail_r_multiple=float(pyramidbot.get("trail_r_multiple", 1.0)),
+        min_notional=float(pyramidbot.get("min_notional", 10.0)),
+        required_payload_paths=text_tuple(pyramidbot.get("required_payload_paths")),
     )
 
 
@@ -241,22 +336,60 @@ def require_pbot_config(config: BotConfig | PbotConfig | None) -> PbotConfig:
     raise RuntimeError("missing pbot config")
 
 
+def require_tradebot_config(config: BotConfig | TradebotConfig | None) -> TradebotConfig:
+    if isinstance(config, TradebotConfig):
+        return config
+    if isinstance(config, BotConfig) and config.tradebot is not None:
+        return config.tradebot
+    raise RuntimeError("missing tradebot config")
+
+
+def require_pyramidbot_config(config: BotConfig | PyramidBotConfig | None) -> PyramidBotConfig:
+    if isinstance(config, PyramidBotConfig):
+        return config
+    if isinstance(config, BotConfig) and config.pyramidbot is not None:
+        return config.pyramidbot
+    raise RuntimeError("missing pyramidbot config")
+
+
+def executor_config_side(grid: GridConfig | None, pbot: PbotConfig | None, tradebot: TradebotConfig | None, pyramidbot: PyramidBotConfig | None = None) -> str:
+    if grid is not None:
+        return grid.side
+    if pbot is not None:
+        return pbot.side
+    if pyramidbot is not None:
+        return pyramidbot.side
+    return require_tradebot_config(tradebot).side
+
+
 def executor_side(config: BotConfig) -> str:
     if config.grid is not None:
         return config.grid.side
-    return require_pbot_config(config).side
+    if config.pbot is not None:
+        return require_pbot_config(config).side
+    if config.pyramidbot is not None:
+        return require_pyramidbot_config(config).side
+    return require_tradebot_config(config).side
 
 
 def executor_entry_price(config: BotConfig) -> float:
     if config.grid is not None:
         return config.grid.entry_price
-    return require_pbot_config(config).entry_price
+    if config.pbot is not None:
+        return require_pbot_config(config).entry_price
+    if config.pyramidbot is not None:
+        return require_pyramidbot_config(config).entry_price
+    return require_tradebot_config(config).entry_price
 
 
 def executor_investment(config: BotConfig) -> float:
     if config.grid is not None:
         return config.grid.investment
-    return require_pbot_config(config).investment
+    if config.pbot is not None:
+        return require_pbot_config(config).investment
+    if config.pyramidbot is not None:
+        return require_pyramidbot_config(config).investment
+    return require_tradebot_config(config).investment
 
 
 def parse_event(row: Any, index: int) -> Event:
@@ -267,17 +400,56 @@ def parse_event(row: Any, index: int) -> Event:
     if kind == "quote":
         return Event(kind, ts, bid=require_number(row, "bid"), ask=require_number(row, "ask"))
     if kind == "signal":
+        side = require_text(row, "side")
+        action = str(row.get("action") or entry_action(side))
         return Event(
             kind,
             ts,
             bid=float(row.get("bid") or 0.0),
             ask=float(row.get("ask") or 0.0),
-            side=require_text(row, "side"),
+            side=side,
             signal_id=str(row.get("signal_id") or f"sig:{index}"),
             crossover_bar_ts=int(row.get("crossover_bar_ts") or 0),
             signal_bar_ts=int(row.get("signal_bar_ts") or ts),
+            atr=float(row.get("atr") or 0.0),
+            action=action,
+            payload=signal_payload(row),
         )
     raise RuntimeError(f"unsupported event kind: {kind}")
+
+
+def entry_action(side: str) -> str:
+    if side == "long":
+        return ENTER_LONG
+    if side == "short":
+        return ENTER_SHORT
+    return ""
+
+
+def signal_action(event: Event) -> str:
+    return event.action or entry_action(event.side)
+
+
+def signal_entry_side(event: Event) -> str:
+    action = signal_action(event)
+    if action == ENTER_LONG:
+        return "long"
+    if action == ENTER_SHORT:
+        return "short"
+    return event.side if event.side in {"long", "short"} else ""
+
+
+def is_entry_signal(event: Event) -> bool:
+    return signal_entry_side(event) in {"long", "short"}
+
+
+def signal_payload(row: dict[str, Any]) -> dict[str, Any]:
+    payload = row.get("payload")
+    output = dict(payload) if isinstance(payload, dict) else {}
+    for key, value in row.items():
+        if key not in STANDARD_EVENT_KEYS:
+            output[key] = value
+    return output
 
 
 def parse_data(row: Any) -> Any:
@@ -329,6 +501,13 @@ def require_number(data: dict[str, Any], key: str) -> float:
     return float(value)
 
 
+def optional_number(data: dict[str, Any], key: str, default: float) -> float:
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise RuntimeError(f"{key} must be a number")
+    return float(value)
+
+
 def require_int(data: dict[str, Any], key: str) -> int:
     value = data.get(key)
     if isinstance(value, bool) or not isinstance(value, int):
@@ -344,6 +523,19 @@ def number_tuple(value: Any, key: str) -> tuple[float, ...]:
         if isinstance(item, bool) or not isinstance(item, int | float):
             raise RuntimeError(f"{key} must contain numbers")
         output.append(float(item))
+    return tuple(output)
+
+
+def text_tuple(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise RuntimeError("required_payload_paths must be a list")
+    output = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise RuntimeError("required_payload_paths must contain text values")
+        output.append(item.strip())
     return tuple(output)
 
 

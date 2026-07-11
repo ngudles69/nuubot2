@@ -226,6 +226,7 @@ def convert_file(
         frame = (
             pl.scan_parquet(str(path))
             .select("close_time_us", "close", "volume")
+            .sort("close_time_us")
             .slice(offset, chunk_rows)
             .collect()
         )

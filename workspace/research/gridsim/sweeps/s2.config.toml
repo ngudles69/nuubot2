@@ -6,23 +6,39 @@ The only intended executor change is grid Executor 1 baseline versus pbot,
 with no opposite executor.
 """
 
+# Classic bull: strong trend after 2020 accumulation.
 [[sweep.date_ranges]]
-start = "2025-01-01"
-end = "2025-03-31"
+name = "2020-Q4-BTC-CLASSIC-BULL"
 
+# Volatile bull: strong but choppy 2021 run-up.
 [[sweep.date_ranges]]
-start = "2025-04-01"
-end = "2025-06-30"
+name = "2021-Q1-BTC-VOLATILE-BULL"
+
+# Modern bull: ETF-era bull move.
+[[sweep.date_ranges]]
+name = "2024-Q1-BTC-MODERN-BULL"
+
+# Crash quarter: classic 2021 crash.
+[[sweep.date_ranges]]
+name = "2021-Q2-BTC-CRASH"
+
+# Black swan bear: severe 2022 deleveraging quarter.
+[[sweep.date_ranges]]
+name = "2022-Q2-BTC-BLACK-SWAN-BEAR"
+
+# Recent bear: newer bearish quarter.
+[[sweep.date_ranges]]
+name = "2025-Q4-BTC-RECENT-BEAR"
 
 [sweep.parameters.signaler.emacross]
 ema_fast = { start = 7, stop = 11, step = 2 }
 ema_regime = [100, 200]
 
 [general]
-name = "btc 2025 ema pbot sweep"
+name = "btc market regime ema pbot sweep"
 symbol = "BTCUSDT"
-start = "2025-01-01"
-end = "2025-03-31"
+start = "2020-10-01"
+end = "2020-12-31"
 opp_executor = false
 
 [signaler]
@@ -48,8 +64,8 @@ investment = 2000
 risk_pct = 0.25
 stop_loss_pct = 2
 add_r_multiples = [1, 2, 3]
-add_size_multipliers = [0.5, 0.5, 0.25]
-trail_r_multiple = 1
+add_size_multipliers = [1, 1, 1]
+trail_r_multiple = 0.5
 
 [data]
 source = "nautilus_quotes"

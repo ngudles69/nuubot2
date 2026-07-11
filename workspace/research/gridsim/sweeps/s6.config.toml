@@ -1,0 +1,77 @@
+[sweep]
+doc = """
+Sweep 6: EMA-cross tradebot yearly validation.
+Runs the same plain one-entry one-exit ATR R:R tradebot baseline as Sweep 3
+across full calendar-year windows from 2021 through 2025.
+"""
+
+[[sweep.date_ranges]]
+name = "2021"
+
+[[sweep.date_ranges]]
+name = "2022"
+
+[[sweep.date_ranges]]
+name = "2023"
+
+[[sweep.date_ranges]]
+name = "2024"
+
+[[sweep.date_ranges]]
+name = "2025"
+
+[sweep.parameters.signaler.emacross]
+ema_fast = { start = 7, stop = 11, step = 2 }
+ema_regime = [100, 200]
+
+[sweep.parameters.executor.tradebot]
+atr_multiple = [0.5, 1.0, 1.5, 2.0]
+reward_r_multiple = [1.0, 2.0, 3.0]
+
+[general]
+name = "btc yearly ema tradebot sweep"
+symbol = "BTCUSDT"
+start = "2021-01-01"
+end = "2021-12-31"
+opp_executor = false
+
+[signaler]
+signal_kind = "emacross"
+
+[signaler.emacross]
+ema_fast = 9
+ema_slow = 21
+interval_signal = "1h"
+ema_regime = 200
+interval_regime = "4h"
+
+[risk]
+risk_kind = "research"
+
+[executor]
+executor_kind = "tradebot"
+
+[executor.tradebot]
+side = "long"
+entry_price = 100
+investment = 2000
+risk_pct = 1
+atr_multiple = 1
+reward_r_multiple = 2
+stop_r_multiple = 1
+trail_stop = false
+trail_r_multiple = 1
+min_notional = 10
+
+[data]
+source = "nautilus_quotes"
+data_root = "/home/pc/workspace/data"
+timeframe = "1m"
+
+[account]
+name = "research"
+starting_equity = 10000
+leverage = 1
+maker_fee_pct = 0.05
+taker_fee_pct = 0.05
+slippage_pct = 0.03

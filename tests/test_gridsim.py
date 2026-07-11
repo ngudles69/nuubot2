@@ -16,14 +16,34 @@ from research.gridsim.botmanager import BotManager
 from research.gridsim.chart import aggregate_rows, chart_display, chart_payload, quote_rows, validate_ohlc_rows
 from research.gridsim.chart_items import bucket_index
 from research.gridsim.config import BotConfig, Event, GridConfig, SignalerConfig, load_bot_config
-from research.gridsim.data import kline_files, timeframe_to_us
+from research.gridsim import daterange
+from research.gridsim.data import kline_files, month_starts, parse_date_us, parse_end_us, timeframe_to_us
 from research.gridsim.executors.grid import chart_display as grid_chart_display
+from research.gridsim.report import config_table, signal_row, tradebot_level_table
 from research.gridsim.runner import ManualGridRunner
+from research.gridsim.signal_contract import payload_path_exists
+from research.gridsim.signalers import momregime
 from research.gridsim.signalers.manual import chart_display as manual_signaler_chart_display
 from research.gridsim.sweep import SweepManager
+from research.gridsim.sweeprun import SweeprunSpec
 
 
 class GridSimTests(unittest.TestCase):
+    def test_daterange_resolves_registry_and_calendar_names(self) -> None:
+        self.assertIn("2022-Q2-BTC-BLACK-SWAN-BEAR", daterange.list())
+        self.assertEqual(daterange.startend("BTC-2022-BLACK-SWAN-CRASH"), ("2022-04-01", "2022-06-30"))
+        self.assertEqual(daterange.startend("2026-OUTSAMPLE-Q1"), ("2026-01-01", "2026-03-31"))
+        self.assertEqual(daterange.startend("2026-OUTSAMPLE-H1"), ("2026-01-01", "2026-06-30"))
+
+    def test_date_only_end_includes_the_whole_day(self) -> None:
+        self.assertEqual(parse_end_us("2026-01-01"), parse_date_us("2026-01-02"))
+        self.assertEqual(parse_end_us("2026-01-01T12:30:00"), parse_date_us("2026-01-01T12:30:00"))
+        self.assertEqual([row.strftime("%Y-%m") for row in month_starts("2026-01-01", "2026-01-01")], ["2026-01"])
+        self.assertEqual(
+            [row.strftime("%Y-%m") for row in month_starts("2026-01-01", "2026-03-31")],
+            ["2026-01", "2026-02", "2026-03"],
+        )
+
     def test_grid_math(self) -> None:
         plan = GridExecutor(GridExecutorConfig(1000, 5, 3, 5, reserve_pct=5)).start_plan("long", 100)
         self.assertEqual(tuple(round(level, 8) for level in plan.levels), (97, 99, 101, 103, 105))
@@ -55,6 +75,185 @@ class GridSimTests(unittest.TestCase):
         self.assertEqual((starts[0]["lower"], starts[0]["upper"]), (97.0, 105.0))
         self.assertEqual((starts[1]["lower"], starts[1]["upper"]), (95.0, 103.0))
         self.assertGreater(len(executors[1].ledger.fills), 0)
+
+    def test_grid_atr_bounds_replace_fixed_pct_at_signal_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grid_atr.toml"
+            path.write_text(
+                """
+[general]
+name = "grid atr smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = true
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+entry_price = 100
+investment = 1000
+sigdir_pct = 5
+oppdir_pct = 5
+sigdir_atr_multiple = 1
+oppdir_atr_multiple = 2
+levels = 5
+reserve_pct = 5
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "grid-long"
+atr = 2
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            starts = [next(event for event in row.events if event["kind"] == "executor_start") for row in output.executors()]
+
+            self.assertEqual([row["side"] for row in starts], ["long", "short"])
+            self.assertEqual([row["sigdir_atr_multiple"] for row in starts], [1.0, 1.0])
+            self.assertEqual([row["oppdir_atr_multiple"] for row in starts], [2.0, 2.0])
+            self.assertEqual([row["atr"] for row in starts], [2.0, 2.0])
+            self.assertAlmostEqual(starts[0]["upper"], 102)
+            self.assertAlmostEqual(starts[0]["lower"], 96)
+            self.assertAlmostEqual(starts[1]["upper"], 104)
+            self.assertAlmostEqual(starts[1]["lower"], 98)
+
+    def test_grid_atr_bounds_skip_signal_until_atr_is_available(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grid_atr_warmup.toml"
+            path.write_text(
+                """
+[general]
+name = "grid atr warmup"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "grid"
+
+[executor.grid]
+side = "long"
+entry_price = 100
+investment = 1000
+sigdir_pct = 5
+oppdir_pct = 5
+sigdir_atr_multiple = 1
+oppdir_atr_multiple = 2
+levels = 5
+reserve_pct = 5
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "grid-long"
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            starts = [event for event in output.events if event["kind"] == "executor_start"]
+            skips = [event for event in output.events if event["kind"] == "signal_skip"]
+
+            self.assertEqual(starts, [])
+            self.assertEqual(len(skips), 1)
+            self.assertEqual(skips[0]["reason"], "missing_atr")
+
+    def test_manual_signal_preserves_arbitrary_payload_fields(self) -> None:
+        event = Event(
+            "signal",
+            1,
+            side="long",
+            signal_id="custom",
+            atr=2,
+            action="enter_long",
+            payload={"regimes": {"ema250": {"state": "bull"}}, "custom_signal": "regime_ema250"},
+        )
+
+        row = signal_row(event)
+
+        self.assertEqual(row["action"], "enter_long")
+        self.assertEqual(row["atr"], 2.0)
+        self.assertTrue(payload_path_exists(event.payload, "regimes.ema250.state"))
+        self.assertEqual(row["payload"]["custom_signal"], "regime_ema250")
+
+    def test_momregime_emits_structured_entry_payload(self) -> None:
+        hour = 3_600_000
+        events = tuple(Event("quote", index * hour, bid=100 + index, ask=100 + index) for index in range(8))
+        config = BotConfig(
+            name="momregime smoke",
+            symbol="BTCUSDT",
+            start="smoke",
+            end="smoke",
+            signaler=SignalerConfig("momregime", ema_fast=1, ema_slow=2, ema_regime=2),
+            account=Account("research", 10000, 0, 0, 0, 1),
+            grid=GridConfig("long", 100, 1000, 5, 5, 5, 5),
+            events=events,
+            raw={
+                "signaler": {
+                    "signal_kind": "momregime",
+                    "momregime": {
+                        "ema_fast": 1,
+                        "ema_slow": 2,
+                        "ema_regime": 2,
+                        "interval_signal": "1h",
+                        "interval_regime": "1h",
+                        "momentum_lookback": 1,
+                        "atr_period": 1,
+                    },
+                },
+                "executor": {"executor_kind": "grid", "grid": {"side": "long", "entry_price": 100, "investment": 1000, "sigdir_pct": 5, "oppdir_pct": 5, "levels": 5, "reserve_pct": 5}},
+            },
+            opp_executor=False,
+        )
+
+        rows = momregime.calc_data(config, momregime.load_data(config))
+        signals = [row for row in momregime.signals(rows) if row.action == "enter_long"]
+
+        self.assertGreater(len(signals), 0)
+        self.assertTrue(payload_path_exists(signals[0].payload, "regimes.trend.state"))
+        self.assertTrue(payload_path_exists(signals[0].payload, "momentum.state"))
+        self.assertGreater(signals[0].atr, 0)
 
     def test_pbot_cascades_after_winning_move_and_exits_profitably(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -88,8 +287,8 @@ investment = 1000
 risk_pct = 0.25
 stop_loss_pct = 2
 add_r_multiples = [1]
-add_size_multipliers = [0.5]
-trail_r_multiple = 1
+add_size_multipliers = [1]
+trail_r_multiple = 0.5
 
 [[events]]
 kind = "signal"
@@ -127,6 +326,82 @@ ask = 101
             self.assertTrue(any(event["kind"] == "pbot_add" for event in executor.events))
             self.assertEqual(len(executor.ledger.positions), 2)
             self.assertTrue(all(position.status == "closed" for position in executor.ledger.positions.values()))
+            self.assertGreaterEqual(round(executor.ledger.realized_pnl(), 8), 0)
+
+    def test_pbot_trailing_stop_locks_more_after_price_extends(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pbot_trail.toml"
+            path.write_text(
+                """
+[general]
+name = "pbot trail smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "pbot"
+
+[executor.pbot]
+side = "long"
+entry_price = 100
+investment = 1000
+risk_pct = 0.25
+stop_loss_pct = 2
+add_r_multiples = [1]
+add_size_multipliers = [1]
+trail_r_multiple = 0.5
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "pbot-long"
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 102
+ask = 102
+
+[[events]]
+kind = "quote"
+ts = 4
+bid = 104
+ask = 104
+
+[[events]]
+kind = "quote"
+ts = 5
+bid = 103
+ask = 103
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            executor = output.executors()[0]
+            stop = next(event for event in executor.events if event["kind"] == "executor_stop")
+
+            self.assertEqual(stop["reason"], "stop")
+            self.assertAlmostEqual(float(stop["stop_price"]), 103)
             self.assertGreater(executor.ledger.realized_pnl(), 0)
 
     def test_pbot_post_add_stop_exits_at_modeled_stop(self) -> None:
@@ -161,8 +436,8 @@ investment = 1000
 risk_pct = 0.25
 stop_loss_pct = 2
 add_r_multiples = [1]
-add_size_multipliers = [0.5]
-trail_r_multiple = 1
+add_size_multipliers = [1]
+trail_r_multiple = 0.5
 
 [[events]]
 kind = "signal"
@@ -200,6 +475,374 @@ ask = 100.5
             self.assertEqual(stop["reason"], "stop")
             self.assertTrue(all(price == stop_price for price in exit_prices))
             self.assertGreaterEqual(round(executor.ledger.realized_pnl(), 8), 0)
+
+    def test_pyramidbot_uses_atr_r_and_payload_requirements(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pyramidbot.toml"
+            path.write_text(
+                """
+[general]
+name = "pyramidbot smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "pyramidbot"
+
+[executor.pyramidbot]
+side = "long"
+entry_price = 100
+investment = 1000
+risk_pct = 0.25
+atr_multiple = 1
+add_r_multiples = [1]
+add_size_multipliers = [1]
+lock_r_multiple = 0
+trail_r_multiple = 0.5
+required_payload_paths = ["regimes.ema250.state"]
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "pyramid-long"
+atr = 2
+payload = { regimes = { ema250 = { state = "bull" } } }
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 102
+ask = 102
+
+[[events]]
+kind = "quote"
+ts = 4
+bid = 101
+ask = 101
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            executor = output.executors()[0]
+
+            self.assertEqual(executor.name, "pyramidbot")
+            self.assertTrue(any(event["kind"] == "pyramidbot_add" for event in executor.events))
+            self.assertEqual(len(executor.ledger.positions), 2)
+            self.assertTrue(all(position.status == "closed" for position in executor.ledger.positions.values()))
+            self.assertGreaterEqual(round(executor.ledger.realized_pnl(), 8), 0)
+
+    def test_tradebot_exits_at_atr_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tradebot_target.toml"
+            path.write_text(
+                """
+[general]
+name = "tradebot target smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "tradebot"
+
+[executor.tradebot]
+side = "long"
+entry_price = 100
+investment = 1000
+risk_pct = 1
+atr_multiple = 1
+reward_r_multiple = 2
+stop_r_multiple = 1
+trail_stop = false
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "trade-long"
+atr = 2
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 104
+ask = 104
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            executor = output.executors()[0]
+            stop = next(event for event in executor.events if event["kind"] == "executor_stop")
+
+            self.assertEqual(executor.name, "tradebot")
+            self.assertEqual(stop["reason"], "target")
+            self.assertAlmostEqual(float(stop["target_price"]), 104)
+            self.assertGreater(executor.ledger.realized_pnl(), 0)
+
+    def test_tradebot_exits_at_atr_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tradebot_stop.toml"
+            path.write_text(
+                """
+[general]
+name = "tradebot stop smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "tradebot"
+
+[executor.tradebot]
+side = "long"
+entry_price = 100
+investment = 1000
+risk_pct = 1
+atr_multiple = 1
+reward_r_multiple = 2
+stop_r_multiple = 1
+trail_stop = false
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "trade-long"
+atr = 2
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 98
+ask = 98
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            executor = output.executors()[0]
+            stop = next(event for event in executor.events if event["kind"] == "executor_stop")
+
+            self.assertEqual(stop["reason"], "stop")
+            self.assertAlmostEqual(float(stop["stop_price"]), 98)
+            self.assertLess(executor.ledger.realized_pnl(), 0)
+
+    def test_trailing_tradebot_has_no_fixed_target_and_exits_at_trailing_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trailing_tradebot.toml"
+            path.write_text(
+                """
+[general]
+name = "trailing tradebot smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "trailing-tradebot"
+
+[executor.tradebot]
+side = "long"
+entry_price = 100
+investment = 1000
+risk_pct = 1
+atr_multiple = 1
+reward_r_multiple = 3
+stop_r_multiple = 1
+trail_stop = false
+trail_r_multiple = 2
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "long"
+signal_id = "trade-long"
+atr = 2
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 106
+ask = 106
+
+[[events]]
+kind = "quote"
+ts = 4
+bid = 104
+ask = 104
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            executor = output.executors()[0]
+            start = next(event for event in executor.events if event["kind"] == "executor_start")
+            stop = next(event for event in executor.events if event["kind"] == "executor_stop")
+
+            self.assertEqual(executor.name, "trailing-tradebot")
+            self.assertIsNone(start["target_price"])
+            self.assertFalse(start["fixed_target"])
+            self.assertTrue(start["trail_stop"])
+            self.assertEqual(start["trail_r_multiple"], 1.0)
+            self.assertEqual(stop["reason"], "stop")
+            self.assertEqual(stop["ts"], 4)
+            self.assertAlmostEqual(float(stop["stop_price"]), 104)
+            self.assertGreater(executor.ledger.realized_pnl(), 0)
+            self.assertIn("Trailing Stop", tradebot_level_table(output))
+            self.assertNotIn("Target", tradebot_level_table(output))
+            self.assertIn("Reward R Multiple", config_table(output))
+            self.assertIn(">na</td>", config_table(output))
+
+    def test_trailing_tradebot_short_trails_without_fixed_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trailing_tradebot_short.toml"
+            path.write_text(
+                """
+[general]
+name = "trailing tradebot short smoke"
+symbol = "BTCUSDT"
+start = "smoke"
+end = "smoke"
+opp_executor = false
+
+[signaler]
+signal_kind = "manual"
+
+[account]
+name = "research"
+starting_equity = 10000
+maker_fee_pct = 0
+taker_fee_pct = 0
+slippage_pct = 0
+
+[executor]
+executor_kind = "trailing-tradebot"
+
+[executor.tradebot]
+side = "short"
+entry_price = 100
+investment = 1000
+risk_pct = 1
+atr_multiple = 1
+reward_r_multiple = 3
+stop_r_multiple = 1
+trail_stop = false
+trail_r_multiple = 2
+
+[[events]]
+kind = "signal"
+ts = 1
+side = "short"
+signal_id = "trade-short"
+atr = 2
+
+[[events]]
+kind = "quote"
+ts = 2
+bid = 100
+ask = 100
+
+[[events]]
+kind = "quote"
+ts = 3
+bid = 94
+ask = 94
+
+[[events]]
+kind = "quote"
+ts = 4
+bid = 96
+ask = 96
+""".strip(),
+                encoding="utf-8",
+            )
+
+            output = ManualGridRunner(load_bot_config(path)).run()
+            executor = output.executors()[0]
+            start = next(event for event in executor.events if event["kind"] == "executor_start")
+            stop = next(event for event in executor.events if event["kind"] == "executor_stop")
+
+            self.assertEqual(executor.name, "trailing-tradebot")
+            self.assertIsNone(start["target_price"])
+            self.assertFalse(start["fixed_target"])
+            self.assertTrue(start["trail_stop"])
+            self.assertEqual(start["trail_r_multiple"], 1.0)
+            self.assertEqual(stop["reason"], "stop")
+            self.assertEqual(stop["ts"], 4)
+            self.assertAlmostEqual(float(stop["stop_price"]), 96)
+            self.assertGreater(executor.ledger.realized_pnl(), 0)
 
     def test_chart_display_ownership_split(self) -> None:
         config = load_bot_config(Path("workspace/research/gridsim/templates/smoke_long_grid.toml"))
@@ -516,10 +1159,10 @@ ask = 100.5
             jan.touch()
 
             with self.assertRaisesRegex(FileNotFoundError, "2025-02"):
-                kline_files(folder, "BTCUSDT", "2025-01-01", "2025-03-01", "1h", require_complete=True)
+                kline_files(folder, "BTCUSDT", "2025-01-01", "2025-02-28", "1h", require_complete=True)
 
             feb.touch()
-            files = kline_files(folder, "BTCUSDT", "2025-01-01", "2025-03-01", "1h", require_complete=True)
+            files = kline_files(folder, "BTCUSDT", "2025-01-01", "2025-02-28", "1h", require_complete=True)
             self.assertEqual([path.name for path in files], [jan.name, feb.name])
 
     def test_timeframe_lookup_supports_common_exchange_intervals(self) -> None:
@@ -630,7 +1273,7 @@ ask = 100
         with self.assertRaisesRegex(RuntimeError, "outside source quote range"):
             validate_ohlc_rows(rows, quotes)
 
-    def test_sweep_summary_reads_config_and_executor_stats(self) -> None:
+    def test_sweep_summary_reads_fixed_result_tables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             run_dir = root / "sweepruns/sr_1_1"
@@ -690,28 +1333,46 @@ reserve_pct = 5
                 )
                 con.execute(
                     """
-                    insert into sweeprun (sweep_id, run_no, run_id, status, config_path, run_dir, db_path, result_json, created_at)
-                    values (1, 1, 'sr_1_1', 'complete', ?, ?, ?, ?, 'now')
+                    insert into sweeprun (
+                      sweep_id, run_no, run_id, status, config_path, run_dir, db_path,
+                      date_range_name, date_range_start, date_range_end, result_json, created_at
+                    )
+                    values (1, 1, 'sr_1_1', 'generated', ?, ?, ?, '2025-Q1', '2025-01-01', '2025-03-31', '{}', 'now')
                     """,
-                    (str(config_path), str(run_dir), str(run_dir / "sr_1_1.db"), json.dumps(result)),
+                    (str(config_path), str(run_dir), str(run_dir / "sr_1_1.db")),
                 )
                 con.commit()
+            manager.finish_sweeprun(SweeprunSpec(1, 1, "sr_1_1", config_path, run_dir, run_dir / "sr_1_1.db"), result)
 
             combined = manager.summary(1)
             self.assertEqual(combined[0]["metric_scope"], "combined")
+            self.assertEqual(combined[0]["date_range_name"], "2025-Q1")
             self.assertEqual(combined[0]["symbol"], "BTCUSDT")
             self.assertEqual(combined[0]["start"], "2025-01-01")
-            self.assertEqual(combined[0]["ema_fast"], 9)
-            self.assertEqual(combined[0]["ema_regime"], 200)
+            signaler_config = json.loads(combined[0]["signaler_config_json"])
+            self.assertEqual(signaler_config["emacross"]["ema_fast"], 9)
+            self.assertEqual(signaler_config["emacross"]["ema_regime"], 200)
             self.assertEqual(combined[0]["net_pnl"], 10.0)
-            self.assertEqual(combined[0]["max_drawdown"], 3.0)
+            self.assertEqual(combined[0]["max_dd"], 3.0)
             self.assertEqual(combined[0]["timing_seconds"], 1.25)
 
             executor = manager.summary(1, executor=1)
             self.assertEqual(executor[0]["metric_scope"], "Executor 1")
+            self.assertEqual(executor[0]["datename"], "2025-Q1")
+            self.assertEqual(executor[0]["executor_id"], 1)
             self.assertEqual(executor[0]["botruns"], 1)
             self.assertEqual(executor[0]["net_pnl"], 25.0)
-            self.assertEqual(executor[0]["max_drawdown"], 0.0)
+            self.assertEqual(executor[0]["max_dd"], 0.0)
+
+            with closing(manager.connect()) as con:
+                row = con.execute(
+                    """
+                    select run_id, executor_index, date_range_name, executor_kind, net_pnl, max_dd
+                    from sweeprun_executor_result
+                    where sweep_id = 1 and executor_index = 1
+                    """
+                ).fetchone()
+            self.assertEqual(tuple(row), ("sr_1_1", 1, "2025-Q1", "grid", 25.0, 0.0))
 
 
 if __name__ == "__main__":

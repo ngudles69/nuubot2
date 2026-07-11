@@ -17,14 +17,16 @@ def build_emacross_rows(
     atr_period: int = 10,
 ) -> tuple[dict[str, Any], ...]:
     """Return inspectable closed-bar signal rows."""
+    hourly = hourly.sort("event_ts_us")
+    four_hour = four_hour.sort("event_ts_us")
     four = four_hour.with_columns(
         pl.col("close").ewm_mean(span=ema_regime, adjust=False).alias("ema_regime"),
         true_range(four_hour).rolling_mean(atr_period).alias("atr_regime"),
-    ).select("event_ts_us", "ema_regime", "atr_regime")
+    ).select("event_ts_us", "ema_regime", "atr_regime").set_sorted("event_ts_us")
     rows = hourly.with_columns(
         pl.col("close").ewm_mean(span=ema_fast, adjust=False).alias("ema_fast"),
         pl.col("close").ewm_mean(span=ema_slow, adjust=False).alias("ema_slow"),
-    )
+    ).set_sorted("event_ts_us")
     rows = rows.with_columns((pl.col("ema_fast") - pl.col("ema_slow")).alias("ema_diff"))
     rows = rows.with_columns(pl.col("ema_diff").shift(1).alias("prev_ema_diff"))
     rows = rows.join_asof(four, on="event_ts_us", strategy="backward")

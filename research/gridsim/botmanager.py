@@ -10,9 +10,9 @@ import sqlite3
 from time import perf_counter
 from typing import Any
 
-from .config import DB_PATH, RESULT_ROOT, load_bot_config, resolve_template
-from .runner import ManualGridRunner
-from .report import write_result
+from .config import DB_PATH, RESULT_ROOT, executor_investment, load_bot_config, resolve_template
+from .report import lifecycle_botruns, write_result
+from .runner_select import run_config
 from .sweep import SweepManager
 
 
@@ -54,7 +54,8 @@ create table if not exists positions (
   status text not null,
   opened_at integer,
   closed_at integer,
-  realized_pnl real not null
+  realized_pnl real not null,
+  trade_failure_reason text not null default ''
 )
 """
 
@@ -87,6 +88,40 @@ create table if not exists fills (
   fee real not null,
   liquidity text not null,
   ts integer not null
+)
+"""
+
+CREATE_BOTRUNS_SQL = """
+create table if not exists botruns (
+  row_id integer primary key autoincrement,
+  ledger_id integer not null,
+  botrun_index integer not null,
+  botrun_id text not null,
+  side text not null,
+  reason text not null,
+  ts_start integer not null,
+  ts_stop integer not null,
+  duration_seconds real not null,
+  investment real not null,
+  pnl real not null,
+  net_profit_pct real,
+  apr_pct real,
+  fees real not null,
+  positions integer not null,
+  orders integer not null,
+  fills integer not null,
+  analysis_status text not null default '',
+  failure_category text not null default '',
+  failure_subcategory text not null default '',
+  failure_reason text not null default '',
+  failure_description text not null default '',
+  wrong_assumption text not null default '',
+  failure_tags_json text not null default '[]',
+  what_could_be_done text not null default '',
+  suggested_action text not null default '',
+  review_confidence real,
+  reviewed_at text,
+  reviewed_by text
 )
 """
 
@@ -128,7 +163,7 @@ class BotManager:
         try:
             config = load_bot_config(template_path)
             self.update(bot_id, config_json=json.dumps(config.raw, sort_keys=True, separators=(",", ":")))
-            output = ManualGridRunner(config).run()
+            output = run_config(config)
             run_dir = self.result_root / run_dir_name(bot_id)
             result = write_result(run_dir, template_path, output, ["./gridsim.sh", *argv], perf_counter() - started)
             self.store_ledger(bot_id, str(run_dir), output)
@@ -157,6 +192,26 @@ class BotManager:
             con.execute(CREATE_POSITIONS_SQL)
             con.execute(CREATE_ORDERS_SQL)
             con.execute(CREATE_FILLS_SQL)
+            con.execute(CREATE_BOTRUNS_SQL)
+            ensure_columns(con, "positions", {"trade_failure_reason": "text not null default ''"})
+            ensure_columns(
+                con,
+                "botruns",
+                {
+                    "analysis_status": "text not null default ''",
+                    "failure_category": "text not null default ''",
+                    "failure_subcategory": "text not null default ''",
+                    "failure_reason": "text not null default ''",
+                    "failure_description": "text not null default ''",
+                    "wrong_assumption": "text not null default ''",
+                    "failure_tags_json": "text not null default '[]'",
+                    "what_could_be_done": "text not null default ''",
+                    "suggested_action": "text not null default ''",
+                    "review_confidence": "real",
+                    "reviewed_at": "text",
+                    "reviewed_by": "text",
+                },
+            )
             con.commit()
 
     def connect(self) -> sqlite3.Connection:
@@ -195,8 +250,8 @@ class BotManager:
                 last_ledger_id = ledger_id
                 con.executemany(
                     """
-                    insert into positions (ledger_id, position_id, side, level, qty, cash, status, opened_at, closed_at, realized_pnl)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    insert into positions (ledger_id, position_id, side, level, qty, cash, status, opened_at, closed_at, realized_pnl, trade_failure_reason)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -210,6 +265,7 @@ class BotManager:
                             position.opened_at,
                             position.closed_at,
                             position.realized_pnl,
+                            position.trade_failure_reason,
                         )
                         for position in executor.ledger.positions.values()
                     ],
@@ -256,6 +312,37 @@ class BotManager:
                         for fill in executor.ledger.fills
                     ],
                 )
+                con.executemany(
+                    """
+                    insert into botruns (
+                      ledger_id, botrun_index, botrun_id, side, reason, ts_start, ts_stop,
+                      duration_seconds, investment, pnl, net_profit_pct, apr_pct, fees,
+                      positions, orders, fills, failure_reason, what_could_be_done
+                    )
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '')
+                    """,
+                    [
+                        (
+                            ledger_id,
+                            index,
+                            row["botrun_id"],
+                            row["side"],
+                            row["reason"],
+                            row["ts_start"],
+                            row["ts_stop"],
+                            row["duration_seconds"],
+                            row["investment"],
+                            row["pnl"],
+                            row["net_profit_pct"],
+                            row["apr_pct"],
+                            row["fees"],
+                            row["positions"],
+                            row["orders"],
+                            row["fills"],
+                        )
+                        for index, row in enumerate(lifecycle_botruns(executor, executor_investment(output.config)), start=1)
+                    ],
+                )
             con.commit()
             return last_ledger_id
 
@@ -266,6 +353,13 @@ def utc_now() -> str:
 
 def run_dir_name(bot_id: int) -> str:
     return f"bot_{bot_id}"
+
+
+def ensure_columns(con: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+    existing = {row["name"] for row in con.execute(f"pragma table_info({table})")}
+    for name, kind in columns.items():
+        if name not in existing:
+            con.execute(f"alter table {table} add column {name} {kind}")
 
 
 def main(argv: list[str] | None = None) -> None:
